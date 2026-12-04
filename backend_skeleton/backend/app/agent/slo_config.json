@@ -1,0 +1,11 @@
+{
+  "objective": 0.999,
+  "window_days": 30,
+  "exclusions": ["canary", "mesh_rejected", "retry"],
+  "ladder": [
+    {"tier": 1, "long": "1h", "short": "5m", "burn": 14.4},
+    {"tier": 2, "long": "6h", "short": "30m", "burn": 6},
+    {"tier": 3, "long": "1d", "short": "2h", "burn": 3},
+    {"tier": 4, "long": "3d", "short": "6h", "burn": 1}
+  ]
+}
