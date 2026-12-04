@@ -1,0 +1,7 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(wc -l app/main.py app/core/* tests/*)"
+    ]
+  }
+}
