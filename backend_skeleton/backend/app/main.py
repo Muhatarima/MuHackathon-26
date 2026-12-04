@@ -8,6 +8,7 @@ from app.models import models  # noqa: F401  (registers the tables)
 from app.routers import ai
 from app.core.rbac import ApiError, api_error_handler
 from app.core.routes import router as core_router
+from app.core.agent_routes import router as agent_router
 from app.core.store import ensure_seeded
 
 Base.metadata.create_all(bind=engine)
@@ -43,4 +44,5 @@ def health():
 
 # Core router first: its RBAC-protected /incidents routes take precedence on overlapping paths.
 app.include_router(core_router)
+app.include_router(agent_router)
 app.include_router(ai.router)

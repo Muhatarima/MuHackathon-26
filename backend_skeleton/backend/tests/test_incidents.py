@@ -7,10 +7,10 @@ app.dependency_overrides[get_current_user] = lambda: object()
 client = TestClient(app, headers={"X-User": "sre-demo"})
 
 
-def test_list_incidents_has_all_eight():
+def test_list_incidents_has_baseline_and_advanced():
     r = client.get("/incidents")
     assert r.status_code == 200
-    assert [i["id"] for i in r.json()] == [f"INC-{c}" for c in "ABCDEFGH"]
+    assert [i["id"] for i in r.json()] == [f"INC-{c}" for c in "ABCDEFGHIJKLMNOPQR"]
 
 
 def test_suspects_for_a_puts_ledger_first():

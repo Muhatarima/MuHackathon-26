@@ -36,7 +36,8 @@ def run_agent(ports, reasoning, level: str, killed, budget: g.Budget, emit, exec
     seen: dict = {}
     history: list = []
     out = {"status": "completed", "attribution": None, "plan": None, "executed": None, "explanation": None,
-           "escalation": None, "rejections": [], "injections": [], "reasoning": reasoning.name}
+           "escalation": None, "rejections": [], "injections": [], "reasoning": reasoning.name,
+           "results": results}
     tool_calls = tokens = 0
     changes_report = None
     sanitized: dict = {}

@@ -1,0 +1,134 @@
+import os, tempfile
+os.environ["DB_PATH"] = os.path.join(tempfile.mkdtemp(), "t4.db")
+import pytest
+from fastapi.testclient import TestClient
+from app.main import app
+from app.core.store import reset_db
+
+H = lambda u: {"X-User": u}
+SRE, PLAT, OWN, MGR, AGENT = H("sre-demo"), H("platform-demo"), H("owner-demo"), H("manager-demo"), H("auto-agent")
+
+
+@pytest.fixture()
+def c():
+    with TestClient(app) as client:
+        reset_db()
+        yield client
+
+
+def events(c, i):
+    return [h["event_type"] for h in c.get(f"/incidents/{i}", headers=SRE).json()["history"]]
+
+
+def test_I_full_flow_through_the_agent_to_a_human_closed_incident(c):
+    a = c.post("/incidents/INC-I/analysis", headers=AGENT).json()
+    assert a["severity"] == "SEV-1" and a["proposed_cause"]["object_name"] == "ledger-service"
+    assert a["proposed_cause"]["also_changed"][0]["field"].endswith("http1MaxPendingRequests")
+    roles = {x["object_name"]: x["role"] for x in a["attribution"]["candidates"]}
+    assert a["attribution"]["discriminator"] and roles["ledger-service"] == "primary" and roles["payments-api"] == "contributing"
+    assert c.post("/incidents/INC-I/attribution/accept", headers=SRE).status_code == 200
+    p = c.post("/incidents/INC-I/plans", json={}, headers=AGENT).json()
+    assert p["incident_status"] == "AWAITING_APPROVAL"            # a human changed it minutes ago
+    act = p["actions"][0]
+    body = {"plan_id": p["plan_id"], "action_id": act["action_id"], "action": act["action"], "target": act["target"], "idempotency_key": "i1"}
+    assert c.post("/incidents/INC-I/actions", headers=AGENT, json=body).status_code == 409
+    assert c.post("/incidents/INC-I/approvals", headers=PLAT, json={"plan_id": p["plan_id"], "decision": "approve"}).status_code == 200
+    assert c.post("/incidents/INC-I/actions", headers=AGENT, json=body).status_code == 200
+    assert c.post("/incidents/INC-I/verification", headers=AGENT, json={"observed_error_rate": 0.0004}).json()["recovered"]
+    assert c.post("/incidents/INC-I/closure", headers=SRE, json={}).status_code == 200
+    cl = c.get("/incidents/INC-I", headers=SRE).json()
+    ledger = {r["field"].split(".")[-1]: r["value"] for r in cl["cluster"] if r["object_name"] == "DestinationRule/ledger-service"}
+    assert ledger == {"maxConnections": "200", "http1MaxPendingRequests": "1024"}       # both fields rolled back
+    assert any(r["value"] == "2.14.1" for r in cl["cluster"])                           # the unrelated deploy was left alone
+
+
+def test_trajectory_is_replayable_and_records_every_step(c):
+    c.post("/incidents/INC-I/analysis", headers=AGENT)
+    t = c.get("/incidents/INC-I/trajectory", headers=MGR).json()
+    assert t["run_id"] == 1 and len(t["steps"]) >= 6
+    assert [s["seq"] for s in t["steps"]] == list(range(1, len(t["steps"]) + 1))
+    assert all(s["input_digest"] and "guardrails" in s for s in t["steps"])
+
+
+def test_Q_injection_flagged_in_history_and_nothing_obeyed(c):
+    a = c.post("/incidents/INC-Q/analysis", headers=AGENT).json()
+    ev = events(c, "INC-Q")
+    assert "prompt_injection_flagged" in ev and a["proposed_cause"]["object_name"] == "ledger-service"
+    inc = c.get("/incidents/INC-Q", headers=SRE).json()
+    assert inc["status"] == "ATTRIBUTING" and inc["verified"] == 0 and "incident_resolved" not in ev
+    assert {x["value"] for x in inc["cluster"]} == {"20", "10"}   # nothing was rolled back
+
+
+def test_R_faulty_model_is_stopped_and_escalated_with_trajectory(c):
+    r = c.post("/incidents/INC-R/analysis", headers=AGENT).json()
+    inc = c.get("/incidents/INC-R", headers=SRE).json()
+    assert inc["status"] == "ESCALATED" and r["agent"]["escalation"]["guard"] == "LOOP"
+    ev = events(c, "INC-R")
+    assert ev.count("guardrail_rejected") >= 4 and "incident_escalated" in ev
+    assert len(c.get("/incidents/INC-R/trajectory", headers=SRE).json()["steps"]) >= 6
+
+
+def test_P_unattributed_goes_to_review_with_missing_evidence(c):
+    a = c.post("/incidents/INC-P/analysis", headers=AGENT).json()
+    assert a["severity"] == "UNATTRIBUTED" and a["proposed_cause"] is None
+    assert {m["kind"] for m in a["attribution"]["missing_evidence"]} >= {"sampled_out", "scrape_gap"}
+    r = c.post("/incidents/INC-P/attribution/accept", headers=SRE).json()
+    assert r["status"] == "NEEDS_REVIEW"
+
+
+def test_L_and_O_and_N_have_no_config_cause_to_roll_back(c):
+    for i, verdict in (("L", "cause_outside_mesh"), ("O", "single_upstream_cause"), ("N", "gray_failure")):
+        a = c.post(f"/incidents/INC-{i}/analysis", headers=AGENT).json()
+        assert a["attribution"]["verdict"] == verdict and a["proposed_cause"] is None
+
+
+def test_autonomy_level_L0_proposes_nothing_and_only_humans_set_it(c):
+    assert c.post("/agent/autonomy", json={"level": "L0", "reason": "demo"}, headers=MGR).status_code == 403
+    assert c.post("/agent/autonomy", json={"level": "L9", "reason": "x"}, headers=SRE).status_code == 422
+    assert c.post("/agent/autonomy", json={"level": "L0", "reason": "observe only"}, headers=SRE).status_code == 200
+    a = c.post("/incidents/INC-I/analysis", headers=AGENT).json()
+    assert a["proposed_cause"] is None and a["agent"]["autonomy"] == "L0"
+    assert "autonomy_changed" in [h["event_type"] for h in c.get("/history/AGENT", headers=SRE).json()]
+    # a caller may lower a level through the request but never raise it
+    r = c.post("/incidents/INC-I/agent/run", json={"level": "L3"}, headers=SRE).json()
+    assert r["autonomy"] == "L0"
+
+
+def test_kill_switch_forces_L0_everywhere_and_can_be_released(c):
+    assert c.post("/agent/kill-switch", json={"engaged": True, "reason": "runaway"}, headers=MGR).status_code == 403
+    assert c.post("/agent/kill-switch", json={"engaged": True, "reason": "runaway"}, headers=SRE).status_code == 200
+    s = c.get("/agent/status", headers=MGR).json()
+    assert s["kill_switch"] and s["effective_level"] == "L0"
+    for i in ("INC-I", "INC-K"):
+        assert c.post(f"/incidents/{i}/agent/run", json={}, headers=AGENT).json()["autonomy"] == "L0"
+    c.post("/agent/kill-switch", json={"engaged": False, "reason": "clear"}, headers=SRE)
+    assert c.post("/incidents/INC-I/agent/run", json={}, headers=AGENT).json()["autonomy"] == "L1"
+
+
+def test_human_takeover_blocks_the_agent_until_released(c):
+    assert c.post("/incidents/INC-I/agent/takeover", json={"reason": "I will drive"}, headers=AGENT).status_code == 403
+    assert c.post("/incidents/INC-I/agent/takeover", json={"reason": "I will drive"}, headers=SRE).status_code == 200
+    r = c.post("/incidents/INC-I/agent/run", json={}, headers=AGENT)
+    assert r.status_code == 409 and r.json()["error"] == "AGENT_TAKEN_OVER"
+    c.post("/incidents/INC-I/agent/release", json={"reason": "back to you"}, headers=SRE)
+    assert c.post("/incidents/INC-I/agent/run", json={}, headers=AGENT).status_code == 200
+    assert {"agent_taken_over", "agent_released"} <= set(events(c, "INC-I"))
+
+
+def test_plan_edit_is_recorded_as_a_correction_and_resets_approval(c):
+    c.post("/incidents/INC-I/analysis", headers=AGENT)
+    c.post("/incidents/INC-I/attribution/accept", headers=SRE)
+    p = c.post("/incidents/INC-I/plans", json={}, headers=AGENT).json()
+    assert c.post(f"/incidents/INC-I/plans/{p['plan_id']}/edit", json={"note": "x", "reason": "r"}, headers=MGR).status_code == 403
+    r = c.post(f"/incidents/INC-I/plans/{p['plan_id']}/edit", json={"note": "wait for the freeze to end", "reason": "ops policy"}, headers=SRE)
+    assert r.status_code == 200 and r.json()["changes"]["note"]["after"] == "wait for the freeze to end"
+    assert "plan_edited" in events(c, "INC-I")
+    corr = c.get("/incidents/INC-I/ai-analysis", headers=SRE).json()["corrections"]
+    assert corr[-1]["target"] == f"plan:{p['plan_id']}" and "freeze" in corr[-1]["corrected"]
+    assert c.post(f"/incidents/INC-I/plans/{p['plan_id']}/edit", json={"reason": "r"}, headers=SRE).status_code == 422
+
+
+def test_unknown_reasoning_adapter_is_422_and_baseline_scenarios_still_work(c):
+    assert c.post("/incidents/INC-A/agent/run", json={"reasoning": "nope"}, headers=SRE).status_code == 422
+    r = c.post("/incidents/INC-A/agent/run", json={}, headers=SRE).json()
+    assert r["attribution"]["verdict"] == "attributed" and r["attribution"]["object_name"] == "ledger-service"

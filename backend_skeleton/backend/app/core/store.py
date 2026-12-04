@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from app.agent.changes import FIXTURES
+from app.agent.changes import ADVANCED, FIXTURES
 from app.agent.indicator import load_config
 from app.agent.owners import owner_of
 from app.core.rbac import User
@@ -32,6 +32,11 @@ CREATE TABLE IF NOT EXISTS cluster(incident_id TEXT, object_name TEXT, field TEX
   PRIMARY KEY(incident_id, object_name, field));
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id TEXT, event_type TEXT,
   actor TEXT, role TEXT, timestamp TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS agent_events(id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id TEXT, run_id INTEGER,
+  seq INTEGER, ts TEXT, event TEXT);
+CREATE TABLE IF NOT EXISTS agent_settings(id INTEGER PRIMARY KEY CHECK (id=1), level TEXT DEFAULT 'L1', kill INTEGER DEFAULT 0,
+  updated_by TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS agent_control(incident_id TEXT PRIMARY KEY, takeover INTEGER DEFAULT 0, by TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS ai_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id TEXT, status TEXT,
   model TEXT, input TEXT, output TEXT, error TEXT, created_at TEXT);
 CREATE TABLE IF NOT EXISTS ai_corrections(id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id TEXT, run_id INTEGER,
@@ -107,11 +112,16 @@ def seed() -> None:
                     (sid, cfg["objective"], cfg["window_days"], json.dumps(cfg["exclusions"]),
                      cfg["ladder"][0]["burn"], json.dumps([cfg["ladder"][0]["long"], cfg["ladder"][0]["short"]])),
                 )
+        adv_dir = Path(os.environ.get("ADVANCED_DIR", ADVANCED))
+        if (adv_dir / "index.json").exists():
+            index = index + [{**x, "kind": "advanced"} for x in
+                             json.loads((adv_dir / "index.json").read_text(encoding="utf-8"))["scenarios"]]
         for s in index:
             scenario = s["id"]
-            data = json.loads((FIXTURES / s["file"]).read_text(encoding="utf-8"))
+            base = adv_dir if s.get("kind") == "advanced" else FIXTURES
+            data = json.loads((base / s["file"]).read_text(encoding="utf-8"))
             incident_id = f"INC-{scenario}"
-            for rev in data["config_revisions"]:
+            for rev in data.get("config_revisions") or data.get("change_events", []):
                 con.execute(
                     "INSERT OR IGNORE INTO revisions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (rev["id"], rev["repository"], rev["path"], rev["object_kind"], rev["object_name"],

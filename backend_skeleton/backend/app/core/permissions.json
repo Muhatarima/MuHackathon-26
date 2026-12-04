@@ -69,5 +69,21 @@
   ],
   "reopen_incident": [
     "sre"
+  ],
+  "set_autonomy": [
+    "sre",
+    "platform_engineer"
+  ],
+  "kill_switch": [
+    "sre",
+    "platform_engineer"
+  ],
+  "takeover_agent": [
+    "sre",
+    "platform_engineer"
+  ],
+  "edit_plan": [
+    "sre",
+    "platform_engineer"
   ]
 }

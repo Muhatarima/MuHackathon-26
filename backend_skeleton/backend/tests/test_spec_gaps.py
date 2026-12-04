@@ -34,7 +34,7 @@ def test_window_comes_from_fixture():
 
 def test_manager_budget_and_stages(c):
     b = c.get("/budget", headers=MGR).json()
-    assert 0 <= b["remaining"] <= 1 and len(b["incidents"]) == 8
+    assert 0 <= b["remaining"] <= 1 and len(b["incidents"]) == 18
     inc = c.get("/incidents/INC-A", headers=MGR).json()
     assert [s["stage"] for s in inc["stages"]][0] == "Collect" and len(inc["stages"]) == 8
     assert inc["data_mode"] == "normal"

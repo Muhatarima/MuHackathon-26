@@ -103,10 +103,14 @@ def slo(user: User = Depends(current_user)):
 @router.get("/observations")
 def observations(scenario: str = "A", limit: int = Query(20, le=1000), user: User = Depends(current_user)):
     check(user, "view_incidents")
-    path = FIXTURES / f"scenario-{scenario}.compact.json"
-    if not path.exists():
-        raise ApiError(404, "NOT_FOUND", f"Fixture for scenario '{scenario}' not found", "Use A-H.")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    from app.adapters import fixture as _fx
+    try:
+        data = _fx.load(scenario)
+    except KeyError:
+        raise ApiError(404, "NOT_FOUND", f"Fixture for scenario '{scenario}' not found", "Use A-R.")
+    if "request_observations" not in data:
+        return {"scenario": scenario, "total_requests": 0, "requests": [], "access_logs": data.get("access_logs", [])[:limit],
+                "note": "this fixture has metrics and logs but no per-request rows"}
     block = data["request_observations"]
     cols, rows = block["columns"], block["rows"]
     named = [dict(zip(cols, r), id=f"REQ-{n:05d}") for n, r in enumerate(rows[:limit], start=1)]
@@ -149,7 +153,11 @@ def show_incident(incident_id: str, user: User = Depends(current_user)):
     if inc.get("analysis"):
         ind, lad = inc["analysis"]["indicator"], inc["analysis"]["ladder"]
     else:
-        ind, lad = report(inc["scenario"]), logic.evaluate(inc["scenario"])
+        from app.core import agent_routes
+        if agent_routes.is_advanced(inc["scenario"]):
+            ind, lad = agent_routes.advanced_indicator(inc["scenario"])
+        else:
+            ind, lad = report(inc["scenario"]), logic.evaluate(inc["scenario"])
     with db() as con:
         collector = collect.status(con)
     return {**inc, "error_rate": ind["error_rate"], "burn_rate": lad["burn_rate"],
@@ -180,6 +188,10 @@ def indicator(incident_id: str, user: User = Depends(current_user)):
     check(user, "view_incidents")
     with db() as con:
         inc = get_incident(con, incident_id)
+    from app.core import agent_routes
+    if agent_routes.is_advanced(inc["scenario"]):
+        ind, lad = agent_routes.advanced_indicator(inc["scenario"])
+        return {"indicator": ind, "ladder": lad}
     return {"indicator": report(inc["scenario"]), "ladder": logic.evaluate(inc["scenario"])}
 
 
@@ -188,6 +200,9 @@ def suspects(incident_id: str, user: User = Depends(current_user)):
     check(user, "view_incidents")
     with db() as con:
         inc = get_incident(con, incident_id)
+    from app.core import agent_routes
+    if agent_routes.is_advanced(inc["scenario"]):
+        return agent_routes.advanced_suspects(inc["scenario"])
     return [{"change_id": s["change"]["id"], "object": s["change"]["object_name"], "score": s["score"],
              "reasons": s["reasons"], "change": s["change"]} for s in rank_suspects(inc["scenario"])]
 
@@ -202,6 +217,9 @@ def run_analysis(incident_id: str, user: User = Depends(current_user)):
         if inc["status"] != "ATTRIBUTING":
             raise ApiError(409, "INVALID_TRANSITION", f"{incident_id} is {inc['status']}, not ATTRIBUTING",
                            "Analysis runs while the incident is ATTRIBUTING.")
+        from app.core import agent_routes
+        if agent_routes.is_advanced(inc["scenario"]):
+            return agent_routes.analyse_advanced(con, inc, user)
         res = logic.analyze(inc["scenario"])
         ai_state = _run_ai(con, inc, user, res)
         con.execute(
@@ -354,6 +372,9 @@ def notify(incident_id: str, send: bool = False, user: User = Depends(current_us
     check(user, "notify_owner")
     with db() as con:
         inc = get_incident(con, incident_id)
+        from app.core import agent_routes
+        if agent_routes.is_advanced(inc["scenario"]):
+            return {"notified": False, "reason": "owner notification is only wired for the baseline scenarios"}
         out = notify_owner(inc["scenario"], send=send)
         log(con, incident_id, "owner_notified" if out else "notify_skipped", user,
             json.dumps(out)[:300] if out else "no suspect scored high enough")
