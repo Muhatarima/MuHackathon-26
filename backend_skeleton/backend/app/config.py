@@ -1,0 +1,12 @@
+from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    DATABASE_URL: str = "sqlite:///./app.db"
+    CLERK_JWKS_URL: str = ""
+    ANTHROPIC_API_KEY: str = ""
+    FRONTEND_URL: str = "http://localhost:3000"
+
+    class Config:
+        env_file = ".env"
+
+settings = Settings()

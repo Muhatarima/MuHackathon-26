@@ -1,0 +1,7 @@
+fastapi
+uvicorn[standard]
+sqlalchemy
+pydantic-settings
+anthropic
+pyjwt[crypto]
+httpx
