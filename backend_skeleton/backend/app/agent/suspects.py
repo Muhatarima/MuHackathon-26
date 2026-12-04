@@ -1,16 +1,17 @@
 from datetime import datetime
 
 from app.agent.changes import load_changes
+from app.agent.indicator import window_info
 
 EDGE_PATH = {"payments-api", "ledger-service", "kyc-service", "fx-rates-service"}
-INCIDENT_TIME = datetime.fromisoformat("2026-12-03T02:05:00+06:00")
 
 
 def rank_suspects(scenario: str) -> list[dict]:
     suspects = []
+    incident_time = window_info(scenario)["end_dt"]  # from the fixture window, not a constant
     for c in load_changes(scenario):
         committed = datetime.fromisoformat(c["committed_at"])
-        age_min = (INCIDENT_TIME - committed).total_seconds() / 60
+        age_min = (incident_time - committed).total_seconds() / 60
         score, reasons = 0, []
         if c["object_name"] in EDGE_PATH:
             score += 50

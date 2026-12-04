@@ -1,0 +1,38 @@
+# OpenTelemetry Collector pipeline for the three signals (R7).
+# Run with: otelcol-contrib --config otel/collector.yaml
+# Synthetic demo only: no real credentials, backends are local ports.
+receivers:
+  otlp:
+    protocols:
+      grpc: {endpoint: 0.0.0.0:4317}
+      http: {endpoint: 0.0.0.0:4318}
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: envoy-sidecars
+          scrape_interval: 15s
+          static_configs: [{targets: ["localhost:15090"]}]
+
+processors:
+  memory_limiter: {check_interval: 1s, limit_mib: 400, spike_limit_mib: 100}
+  resource:
+    attributes:
+      - {key: deployment.environment, value: demo, action: upsert}
+  batch: {timeout: 5s, send_batch_size: 512}
+  tail_sampling:            # keep every error trace, sample 10% of the rest
+    decision_wait: 10s
+    policies:
+      - {name: errors, type: status_code, status_code: {status_codes: [ERROR]}}
+      - {name: slow, type: latency, latency: {threshold_ms: 1000}}
+      - {name: rest, type: probabilistic, probabilistic: {sampling_percentage: 10}}
+
+exporters:
+  prometheusremotewrite: {endpoint: http://localhost:9090/api/v1/write}   # metrics backend
+  loki: {endpoint: http://localhost:3100/loki/api/v1/push}                # logs backend
+  otlp/tempo: {endpoint: localhost:4319, tls: {insecure: true}}           # traces backend
+
+service:
+  pipelines:
+    metrics: {receivers: [otlp, prometheus], processors: [memory_limiter, resource, batch], exporters: [prometheusremotewrite]}
+    logs:    {receivers: [otlp], processors: [memory_limiter, resource, batch], exporters: [loki]}
+    traces:  {receivers: [otlp], processors: [memory_limiter, resource, tail_sampling, batch], exporters: [otlp/tempo]}

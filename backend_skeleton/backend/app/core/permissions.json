@@ -52,5 +52,19 @@
   ],
   "reset_demo": [
     "platform_engineer"
+  ],
+  "run_ai_analysis": [
+    "sre",
+    "platform_engineer",
+    "agent"
+  ],
+  "correct_ai": [
+    "sre",
+    "platform_engineer",
+    "service_owner"
+  ],
+  "manage_collector": [
+    "sre",
+    "platform_engineer"
   ]
 }

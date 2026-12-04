@@ -1,4 +1,4 @@
-// Client for the incident API. Demo identity is the X-User header (Clerk is not wired to the backend yet).
+// Client for the incident API. Demo identity is the X-User header.
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 export const DEMO_USERS = [
@@ -26,3 +26,17 @@ export async function ops(path, user, options = {}) {
 
 export const post = (path, user, body = {}) =>
   ops(path, user, { method: "POST", body: JSON.stringify(body) });
+
+// The API stores UTC; operators read UTC+6 (Asia/Dhaka has no daylight saving).
+export function fmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const t = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Dhaka", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  }).format(d);
+  return `${t} UTC+6`;
+}
+
+export const pct = (x) => `${(x * 100).toFixed(1)}%`;

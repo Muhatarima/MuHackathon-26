@@ -12,7 +12,6 @@ from app.agent.owners import owner_of
 from app.core.rbac import User
 
 DB_PATH = os.environ.get("DB_PATH", "core.db")
-AS_OF = "2026-12-03T02:05:00+06:00"
 ON_EDGE_PATH = {"gateway-edge", "payments-api", "ledger-service", "kyc-service", "fx-rates-service"}
 
 SCHEMA = """
@@ -32,8 +31,11 @@ CREATE TABLE IF NOT EXISTS cluster(incident_id TEXT, object_name TEXT, field TEX
   PRIMARY KEY(incident_id, object_name, field));
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id TEXT, event_type TEXT,
   actor TEXT, role TEXT, timestamp TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS ai_runs(id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id TEXT, status TEXT,
+  model TEXT, input TEXT, output TEXT, error TEXT, created_at TEXT);
+CREATE TABLE IF NOT EXISTS ai_corrections(id INTEGER PRIMARY KEY AUTOINCREMENT, incident_id TEXT, run_id INTEGER,
+  target TEXT, original TEXT, corrected TEXT, reason TEXT, actor TEXT, role TEXT, created_at TEXT);
 """
-
 
 @contextmanager
 def db():
@@ -112,7 +114,7 @@ def seed() -> None:
             con.execute(
                 "INSERT INTO incidents(id,scenario,summary,status,blast_radius,error_budget_consumed,as_of,facts) "
                 "VALUES(?,?,?,?,?,?,?,?)",
-                (incident_id, scenario, s["title"], "ATTRIBUTING", json.dumps([]), 0.0, AS_OF,
+                (incident_id, scenario, s["title"], "ATTRIBUTING", json.dumps([]), 0.0, data["window"]["end"],
                  json.dumps({"selfheal_paths": selfheal})))
             log(con, incident_id, "incident_detected", "platform",
                 f"scenario {scenario} replayed from the fixture: {s['title']}")

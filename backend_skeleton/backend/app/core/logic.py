@@ -6,14 +6,13 @@ import json
 from datetime import datetime
 
 from app.agent.changes import FIXTURES
-from app.agent.indicator import load_config, load_rows, report
+from app.agent.indicator import load_config, load_rows, report, window_info
 from app.agent.ladder import evaluate
 from app.agent.suspects import rank_suspects
 
 HUMAN_RECENCY_MIN = 30
 EMERGENCY_PREFIX = "EMERGENCY"
 SEVERITIES = {"SEV-1", "SEV-2", "SEV-3", "UNATTRIBUTED"}
-REQUESTS_PER_SECOND = 100
 
 # Section 9 lifecycle. Any other move is refused with 409 INVALID_TRANSITION.
 TRANSITIONS = {
@@ -95,6 +94,53 @@ def _pod_crash(data: dict):
     return None
 
 
+def _cause_from(suspects: list, data: dict):
+    """Proposed cause from ranked suspects (each has change, score, reasons), or None below the bar."""
+    if not suspects or suspects[0]["score"] < 50:
+        return None
+    top = suspects[0]["change"]
+    return {
+        "object_kind": top["object_kind"], "object_name": top["object_name"],
+        "field": top["field"], "previous_value": top["previous_value"],
+        "current_value": top["current_value"], "change_event": top["commit_sha"],
+        "ruled_out": [f"{s['change']['id']} {s['change']['object_kind']}/{s['change']['object_name']}: "
+                      f"{'; '.join(s['reasons'])}" for s in suspects[1:]]
+        or ["no other change in the window"],
+        "evidence": _pick_evidence(data, top["object_name"]),
+        "reasons": suspects[0]["reasons"],
+    }
+
+
+AI_SCORE = {"supported": 30, "weak": 0, "unclear": 0, "contradicted": -30}
+
+
+def apply_ai(res: dict, ai: dict, scenario: str) -> dict:
+    """Fold validated model findings into the rule-based result. Rules keep the final say:
+    the model moves a suspect's score, the same 50-point bar still decides whether a cause is proposed."""
+    if ai is None or ai["needs_manual_review"]:
+        return res
+    by_id = {a["change_id"]: a for a in ai["change_assessments"]}
+    for s in res["suspects"]:
+        a = by_id.get(s["change_id"])
+        if a:
+            s["score"] += AI_SCORE[a["support"]]
+            s["reasons"].append(f"AI reading ({a['support']}): {a['reasoning']}")
+            s["ai_intent"] = a["intent"]
+    res["suspects"].sort(key=lambda s: s["score"], reverse=True)
+    prior = res["proposed_cause"]
+    if prior is None or prior["object_kind"] != "Pod":
+        res["proposed_cause"] = _cause_from(res["suspects"], load_scenario(scenario))
+    cause = res["proposed_cause"]
+    if cause is not None:
+        top_ai = by_id.get(res["suspects"][0]["change_id"]) if cause["object_kind"] != "Pod" else None
+        cause["ai_disagrees"] = bool(top_ai and top_ai["support"] == "contradicted")
+        cause["evidence"]["ai_logs"] = [f["log_id"] for f in ai["log_findings"]
+                                        if f["failure_mode"] not in ("other", "unclear")]
+        if ai["trace_origin"]:
+            cause["evidence"]["ai_span"] = ai["trace_origin"]["span_id"]
+    return res
+
+
 def analyze(scenario: str) -> dict:
     """The agent: measure, decide severity, rank suspects, propose a cause with evidence."""
     cfg = load_config()
@@ -110,7 +156,7 @@ def analyze(scenario: str) -> dict:
     user_rate = res["error_rate"]
     amplification = round(internal_rate / user_rate, 2) if user_rate else 1.0
 
-    allowed = REQUESTS_PER_SECOND * 86400 * cfg["window_days"] * (1 - cfg["objective"])
+    allowed = window_info(scenario)["rate_per_second"] * 86400 * cfg["window_days"] * (1 - cfg["objective"])
     budget_consumed = round(res["failed"] / allowed, 6)
 
     canary_rows = [r for r in rows if r["is_canary"]]
@@ -161,17 +207,7 @@ def analyze(scenario: str) -> dict:
             "reasons": ["one pod in CrashLoopBackOff; the service is not the cause"],
         }
     elif suspects and suspects[0]["score"] >= 50:
-        top = suspects[0]["change"]
-        proposed = {
-            "object_kind": top["object_kind"], "object_name": top["object_name"],
-            "field": top["field"], "previous_value": top["previous_value"],
-            "current_value": top["current_value"], "change_event": top["commit_sha"],
-            "ruled_out": [f"{s['change']['id']} {s['change']['object_kind']}/{s['change']['object_name']}: "
-                          f"{'; '.join(s['reasons'])}" for s in suspects[1:]]
-            or ["no other change in the window"],
-            "evidence": _pick_evidence(data, top["object_name"]),
-            "reasons": suspects[0]["reasons"],
-        }
+        proposed = _cause_from(suspects, data)
 
     return {
         "indicator": res, "ladder": lad, "severity": severity, "severity_reason": why,

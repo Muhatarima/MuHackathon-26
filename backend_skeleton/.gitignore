@@ -12,3 +12,8 @@ app.db
 # node
 node_modules/
 .next/
+# demo state
+backend/core.db
+backend/notifications.jsonl
+*.db
+backend/otel/*.log

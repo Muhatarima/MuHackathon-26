@@ -15,6 +15,8 @@ from app.core.rbac import ApiError, User, check, current_user
 from app.core.store import db, log, reset_db
 from app.agent.changes import FIXTURES
 from app.agent.indicator import load_config
+from app.agent import ai_reasoner, collect
+from app.config import settings
 
 router = APIRouter()
 
@@ -59,6 +61,24 @@ def public(inc: dict) -> dict:
         if inc.get(k) and isinstance(inc[k], str):
             inc[k] = json.loads(inc[k])
     return inc
+
+
+STAGES = ["Collect", "Observe", "Correlate", "Attribute", "Decide", "Remediate", "Verify", "Learn"]
+
+
+def stages_for(inc: dict) -> list[dict]:
+    """Where the incident is in the eight-stage workflow."""
+    s, analysed = inc["status"], bool(inc.get("analysis"))
+    done = {
+        "Collect": True, "Observe": True,
+        "Correlate": analysed,
+        "Attribute": bool(inc.get("attributed_cause")),
+        "Decide": s in ("AWAITING_APPROVAL", "EXECUTING", "VERIFYING", "RESOLVED", "ESCALATED"),
+        "Remediate": s in ("VERIFYING", "RESOLVED"),
+        "Verify": bool(inc.get("verified")),
+        "Learn": s == "RESOLVED",
+    }
+    return [{"stage": n, "done": done[n]} for n in STAGES]
 
 
 # ------------------------------------------------------------ read endpoints
@@ -129,7 +149,11 @@ def show_incident(incident_id: str, user: User = Depends(current_user)):
         ind, lad = inc["analysis"]["indicator"], inc["analysis"]["ladder"]
     else:
         ind, lad = report(inc["scenario"]), logic.evaluate(inc["scenario"])
+    with db() as con:
+        collector = collect.status(con)
     return {**inc, "error_rate": ind["error_rate"], "burn_rate": lad["burn_rate"],
+            "indicator": ind, "ladder_assumption": lad.get("assumption"),
+            "data_mode": collector["mode"], "stages": stages_for(inc),
             "plans": plans, "history": hist, "cluster": cluster}
 
 
@@ -178,6 +202,7 @@ def run_analysis(incident_id: str, user: User = Depends(current_user)):
             raise ApiError(409, "INVALID_TRANSITION", f"{incident_id} is {inc['status']}, not ATTRIBUTING",
                            "Analysis runs while the incident is ATTRIBUTING.")
         res = logic.analyze(inc["scenario"])
+        ai_state = _run_ai(con, inc, user, res)
         con.execute(
             "UPDATE incidents SET severity=?, severity_reason=?, blast_radius=?, error_budget_consumed=?, "
             "proposed_cause=?, analysis=?, summary=? WHERE id=?",
@@ -186,11 +211,141 @@ def run_analysis(incident_id: str, user: User = Depends(current_user)):
              json.dumps({k: res[k] for k in ("indicator", "ladder", "amplification", "suspects")}),
              f"{inc['summary']}: error rate {res['indicator']['error_rate']:.1%}, "
              f"burn {res['ladder']['burn_rate']}x", incident_id))
+        log(con, incident_id, "indicator_computed", user,
+            f"error rate {res['indicator']['error_rate']:.2%}, burn {res['ladder']['burn_rate']}x "
+            f"(rows and metric series {'agree' if res['indicator']['paths_agree'] else 'DISAGREE'}); "
+            f"long window assumption: {res['ladder']['assumption']}")
         log(con, incident_id, "analysis_completed", user,
             f"severity {res['severity']}: {res['severity_reason']}")
+        if ai_state["status"] == "needs_manual_review":
+            move(con, inc, "NEEDS_REVIEW")
+            log(con, incident_id, "cause_declined", "ai-reasoner",
+                "The model could not interpret the evidence with enough support; input kept for manual review")
         return {"severity": res["severity"], "severity_reason": res["severity_reason"],
                 "proposed_cause": res["proposed_cause"], "ladder": res["ladder"],
-                "amplification": res["amplification"]}
+                "amplification": res["amplification"], "ai": ai_state}
+
+
+# ------------------------------------------------------------ AI evidence analysis
+def _store_ai_run(con, incident_id: str, status: str, payload, output, error) -> int:
+    from app.core.store import now_iso
+    cur = con.execute(
+        "INSERT INTO ai_runs(incident_id,status,model,input,output,error,created_at) VALUES(?,?,?,?,?,?,?)",
+        (incident_id, status, settings.AI_MODEL, json.dumps(payload), json.dumps(output) if output else None,
+         error, now_iso()))
+    return cur.lastrowid
+
+
+def _ai_call(con, inc: dict, user: User):
+    """Call the model and record the run either way. Returns (run_id, findings or None, error or None).
+    The input is stored even on failure, so nothing the operator saw is lost."""
+    try:
+        payload, findings = ai_reasoner.run(inc["scenario"])
+    except ai_reasoner.AIUnavailable as exc:
+        payload = ai_reasoner.build_input(inc["scenario"])
+        run_id = _store_ai_run(con, inc["id"], "unavailable", payload, None, str(exc))
+        log(con, inc["id"], "ai_unavailable", user,
+            f"run {run_id}: {exc}. Input preserved; rule-based analysis continues")
+        return run_id, None, str(exc)
+    status = "needs_manual_review" if findings["needs_manual_review"] else "ok"
+    run_id = _store_ai_run(con, inc["id"], status, payload, findings, None)
+    log(con, inc["id"], "ai_analysis_completed", user,
+        f"run {run_id} ({settings.AI_MODEL}): {status}, {len(findings['change_assessments'])} change(s) read, "
+        f"{len(findings['rejected_refs'])} citation(s) dropped")
+    return run_id, findings, None
+
+
+def _run_ai(con, inc: dict, user: User, res: dict) -> dict:
+    """Inside /analysis: AI enriches the rule-based result; if it is down the workflow still completes."""
+    run_id, findings, error = _ai_call(con, inc, user)
+    if findings is None:
+        return {"status": "unavailable", "run_id": run_id, "message": error,
+                "note": "Showing rule-based analysis only. Input preserved; retry with POST /ai-analysis."}
+    if findings["needs_manual_review"]:
+        return {"status": "needs_manual_review", "run_id": run_id, "findings": findings,
+                "note": "The model could not interpret the evidence with enough support; rule-based analysis shown."}
+    logic.apply_ai(res, findings, inc["scenario"])
+    return {"status": "ok", "run_id": run_id, "findings": findings}
+
+
+@router.post("/incidents/{incident_id}/ai-analysis")
+def ai_analysis_retry(incident_id: str, user: User = Depends(current_user)):
+    """Run the model on its own (e.g. to retry after an outage). 503 if it is still unavailable."""
+    check(user, "run_ai_analysis")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        run_id, findings, error = _ai_call(con, inc, user)
+    if findings is None:
+        raise ApiError(503, "AI_UNAVAILABLE", "The AI service is unavailable",
+                       f"Input preserved as run {run_id}. Rule-based analysis still works. Retry later. ({error})")
+    return {"run_id": run_id, "status": "needs_manual_review" if findings["needs_manual_review"] else "ok",
+            "findings": findings}
+
+
+@router.post("/incidents/{incident_id}/narrative")
+def narrative(incident_id: str, user: User = Depends(current_user)):
+    """Causal narrative for the operator: what happened, what is still unknown, and the evidence IDs."""
+    check(user, "run_ai_analysis")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        run_id, findings, error = _ai_call(con, inc, user)
+    if findings is None:
+        raise ApiError(503, "AI_UNAVAILABLE", "The AI service is unavailable",
+                       f"Input preserved as run {run_id}. Rule-based analysis still works. Retry later. ({error})")
+    if findings["needs_manual_review"]:
+        return {"status": "needs_manual_review", "run_id": run_id, "narrative": None,
+                "unknowns": findings["unknowns"], "evidence": {},
+                "note": "Not enough interpretable evidence for a narrative. Input kept; review manually."}
+    origin = findings["trace_origin"]
+    return {"status": "ok", "run_id": run_id, "model": settings.AI_MODEL, "narrative": findings["narrative"],
+            "unknowns": findings["unknowns"],
+            "evidence": {"logs": [f["log_id"] for f in findings["log_findings"]],
+                         "changes": [a["change_id"] for a in findings["change_assessments"]],
+                         "spans": [origin["span_id"]] if origin else []},
+            "note": "Support labels are not probabilities."}
+
+
+@router.get("/incidents/{incident_id}/ai-analysis")
+def ai_analysis_latest(incident_id: str, user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    with db() as con:
+        get_incident(con, incident_id)
+        run = con.execute("SELECT * FROM ai_runs WHERE incident_id=? ORDER BY id DESC LIMIT 1",
+                          (incident_id,)).fetchone()
+        corr = [dict(r) for r in con.execute("SELECT * FROM ai_corrections WHERE incident_id=? ORDER BY id",
+                                             (incident_id,))]
+    if run is None:
+        return {"status": "not_run", "run": None, "corrections": corr}
+    r = dict(run)
+    return {"status": r["status"], "run_id": r["id"], "model": r["model"], "error": r["error"],
+            "created_at": r["created_at"], "input": json.loads(r["input"]),
+            "findings": json.loads(r["output"]) if r["output"] else None, "corrections": corr}
+
+
+class CorrectionBody(BaseModel):
+    target: str = Field(min_length=1)       # e.g. "change_assessment:CFG-014" or "narrative"
+    original: str = ""
+    corrected: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
+@router.post("/incidents/{incident_id}/ai-corrections")
+def correct_ai(incident_id: str, body: CorrectionBody, user: User = Depends(current_user)):
+    """The operator overrides an AI reading. The original stays; the correction is added beside it."""
+    check(user, "correct_ai")
+    from app.core.store import now_iso
+    with db() as con:
+        get_incident(con, incident_id)
+        run = con.execute("SELECT id FROM ai_runs WHERE incident_id=? ORDER BY id DESC LIMIT 1",
+                          (incident_id,)).fetchone()
+        cur = con.execute(
+            "INSERT INTO ai_corrections(incident_id,run_id,target,original,corrected,reason,actor,role,created_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (incident_id, run["id"] if run else None, body.target, body.original, body.corrected,
+             body.reason, user.name, user.role, now_iso()))
+        log(con, incident_id, "ai_correction_recorded", user,
+            f"{body.target}: '{body.original}' -> '{body.corrected}' ({body.reason})")
+        return {"correction_id": cur.lastrowid, "run_id": run["id"] if run else None}
 
 
 @router.post("/incidents/{incident_id}/notifications")
@@ -288,7 +443,7 @@ def accept_attribution(incident_id: str, user: User = Depends(current_user)):
 class PatchBody(BaseModel):
     severity: Optional[str] = None
     reason: str = ""
-    status: Optional[Literal["NEEDS_REVIEW"]] = None
+    status: Optional[Literal["NEEDS_REVIEW", "ATTRIBUTING"]] = None
 
 
 @router.patch("/incidents/{incident_id}")
@@ -507,4 +662,65 @@ def close(incident_id: str, body: ClosureBody, user: User = Depends(current_user
         con.execute("UPDATE incidents SET closure=? WHERE id=?", (json.dumps(closure), incident_id))
         log(con, incident_id, "incident_resolved", user,
             f"{body.recovery}; budget consumed {inc['error_budget_consumed']:.2%}")
+        cause = json.loads(inc["attributed_cause"]) if inc["attributed_cause"] else None
+        if cause:  # Learn: record what to remember next time, without changing any rule automatically
+            log(con, incident_id, "lesson_recorded", "learn-stage",
+                f"{cause['object_kind']}/{cause['object_name']} {cause['field']} "
+                f"({cause['previous_value']} -> {cause['current_value']}) caused this; "
+                f"guard on that field and review rollback policy. Suggestion only: no rule was changed.")
         return {"status": "RESOLVED", **closure}
+
+
+# ------------------------------------------------------------ manager view, collector, learn
+@router.get("/budget")
+def budget(user: User = Depends(current_user)):
+    """Engineering manager view: error budget left and which incidents consumed it."""
+    check(user, "view_incidents")
+    with db() as con:
+        rows = [dict(r) for r in con.execute("SELECT id, scenario, summary, status, severity, "
+                                             "error_budget_consumed FROM incidents ORDER BY error_budget_consumed DESC")]
+    used = sum(r["error_budget_consumed"] or 0 for r in rows)
+    return {"window_days": load_config()["window_days"], "objective": load_config()["objective"],
+            "consumed": round(used, 6), "remaining": round(max(0.0, 1 - used), 6),
+            "note": "Each scenario is an independent five-minute window; consumption is summed for the demo.",
+            "incidents": rows}
+
+
+@router.get("/collector/status")
+def collector_status(user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    with db() as con:
+        return collect.status(con)
+
+
+@router.post("/collector/ingest/{scenario}")
+def collector_ingest(scenario: str, user: User = Depends(current_user)):
+    check(user, "manage_collector")
+    if not (FIXTURES / f"scenario-{scenario}.compact.json").exists():
+        raise ApiError(404, "NOT_FOUND", f"Fixture for scenario '{scenario}' not found", "Use A-H.")
+    with db() as con:
+        return collect.ingest(con, scenario)
+
+
+class OutageBody(BaseModel):
+    seconds: int = Field(90, ge=1, le=3600)
+
+
+@router.post("/collector/outage")
+def collector_outage(body: OutageBody, user: User = Depends(current_user)):
+    check(user, "manage_collector")
+    from app.core.store import now_iso
+    with db() as con:
+        out = collect.start_outage(con, body.seconds, now_iso())
+        log(con, "COLLECTOR", "collector_degraded", user, f"outage injected for {body.seconds}s")
+        return out
+
+
+@router.post("/collector/recover")
+def collector_recover(user: User = Depends(current_user)):
+    check(user, "manage_collector")
+    with db() as con:
+        out = collect.recover(con, list("ABCDEFGH"))
+        log(con, "COLLECTOR", "collector_recovered", user,
+            f"replayed {out['replayed_late']}, ignored {out['duplicates_ignored']} duplicates")
+        return out
