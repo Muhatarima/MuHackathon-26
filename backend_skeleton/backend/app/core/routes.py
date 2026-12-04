@@ -1,0 +1,503 @@
+"""The 13 statement endpoints plus agent extensions, on the real fixtures."""
+import json
+from datetime import datetime
+from typing import Literal, Optional
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+
+from app.agent.indicator import report
+from app.agent.notify import notify_owner
+from app.agent.suspects import rank_suspects
+from app.core import logic
+from app.core.logic import SEVERITIES, TRANSITIONS, safety_check
+from app.core.rbac import ApiError, User, check, current_user
+from app.core.store import db, log, reset_db
+from app.agent.changes import FIXTURES
+from app.agent.indicator import load_config
+
+router = APIRouter()
+
+
+# ------------------------------------------------------------ helpers
+def get_incident(con, incident_id: str) -> dict:
+    row = con.execute("SELECT * FROM incidents WHERE id=?", (incident_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", f"Incident '{incident_id}' was not found",
+                       "Check the id. The platform never substitutes another record.")
+    return dict(row)
+
+
+def get_plan(con, incident_id: str, plan_id: str) -> dict:
+    row = con.execute("SELECT * FROM plans WHERE id=? AND incident_id=?", (plan_id, incident_id)).fetchone()
+    if row is None:
+        raise ApiError(404, "NOT_FOUND", f"Plan '{plan_id}' was not found on {incident_id}",
+                       "List the incident to see its plans.")
+    plan = dict(row)
+    plan["actions"] = json.loads(plan["actions"])
+    return plan
+
+
+def move(con, inc: dict, new_status: str) -> None:
+    allowed = TRANSITIONS.get(inc["status"], set())
+    if new_status not in allowed:
+        raise ApiError(409, "INVALID_TRANSITION",
+                       f"Cannot move {inc['id']} from {inc['status']} to {new_status}",
+                       f"Incident stays in {inc['status']}. Allowed next: {sorted(allowed)}")
+    con.execute("UPDATE incidents SET status=? WHERE id=?", (new_status, inc["id"]))
+    inc["status"] = new_status
+
+
+def refuse(incident_id: str, who: User, status: int, code: str, message: str, detail: str):
+    with db() as con:
+        log(con, incident_id, "action_refused", who, f"{code}: {message}")
+    raise ApiError(status, code, message, detail)
+
+
+def public(inc: dict) -> dict:
+    for k in ("attributed_cause", "proposed_cause", "analysis", "facts", "closure", "blast_radius"):
+        if inc.get(k) and isinstance(inc[k], str):
+            inc[k] = json.loads(inc[k])
+    return inc
+
+
+# ------------------------------------------------------------ read endpoints
+@router.get("/services")
+def services(user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    with db() as con:
+        return [dict(r) for r in con.execute("SELECT * FROM services")]
+
+
+@router.get("/slo")
+def slo(user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    with db() as con:
+        rows = [dict(r) for r in con.execute("SELECT * FROM slo")]
+    for r in rows:
+        r["exclusions"], r["page_windows"] = json.loads(r["exclusions"]), json.loads(r["page_windows"])
+    return rows
+
+
+@router.get("/observations")
+def observations(scenario: str = "A", limit: int = Query(20, le=1000), user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    path = FIXTURES / f"scenario-{scenario}.compact.json"
+    if not path.exists():
+        raise ApiError(404, "NOT_FOUND", f"Fixture for scenario '{scenario}' not found", "Use A-H.")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    block = data["request_observations"]
+    cols, rows = block["columns"], block["rows"]
+    named = [dict(zip(cols, r), id=f"REQ-{n:05d}") for n, r in enumerate(rows[:limit], start=1)]
+    return {"scenario": scenario, "total_requests": len(rows), "requests": named}
+
+
+@router.get("/incidents")
+def list_incidents(severity: Optional[str] = None, status: Optional[str] = None,
+                   service: Optional[str] = None, user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    with db() as con:
+        rows = [dict(r) for r in con.execute("SELECT * FROM incidents ORDER BY id")]
+    out = []
+    for r in rows:
+        if severity and r["severity"] != severity:
+            continue
+        if status and r["status"] != status:
+            continue
+        if service and service not in json.loads(r["blast_radius"] or "[]"):
+            continue
+        out.append({k: r[k] for k in ("id", "scenario", "summary", "status", "severity",
+                                      "error_budget_consumed")})
+    return out
+
+
+@router.get("/incidents/{incident_id}")
+def show_incident(incident_id: str, user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        plans = [dict(r) for r in con.execute("SELECT * FROM plans WHERE incident_id=?", (incident_id,))]
+        hist = [dict(r) for r in con.execute("SELECT * FROM history WHERE entity_id=? ORDER BY id",
+                                             (incident_id,))]
+        cluster = [dict(r) for r in con.execute("SELECT object_name,field,value FROM cluster WHERE incident_id=?",
+                                                (incident_id,))]
+    for p in plans:
+        p["actions"] = json.loads(p["actions"])
+    return {**public(inc), "plans": plans, "history": hist, "cluster": cluster}
+
+
+@router.get("/revisions")
+def revisions(path: Optional[str] = None, object_name: Optional[str] = None,
+              user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    with db() as con:
+        rows = [dict(r) for r in con.execute("SELECT * FROM revisions ORDER BY committed_at DESC")]
+    return [r for r in rows if (not path or r["path"] == path)
+            and (not object_name or r["object_name"] == object_name)]
+
+
+@router.get("/history/{entity_id}")
+def history(entity_id: str, user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    with db() as con:
+        return [dict(r) for r in con.execute("SELECT * FROM history WHERE entity_id=? ORDER BY id", (entity_id,))]
+
+
+@router.get("/incidents/{incident_id}/indicator")
+def indicator(incident_id: str, user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+    return {"indicator": report(inc["scenario"]), "ladder": logic.evaluate(inc["scenario"])}
+
+
+@router.get("/incidents/{incident_id}/suspects")
+def suspects(incident_id: str, user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+    return [{"change_id": s["change"]["id"], "object": s["change"]["object_name"], "score": s["score"],
+             "reasons": s["reasons"], "change": s["change"]} for s in rank_suspects(inc["scenario"])]
+
+
+# ------------------------------------------------------------ agent: analysis + notification
+@router.post("/incidents/{incident_id}/analysis")
+def run_analysis(incident_id: str, user: User = Depends(current_user)):
+    """The agent measures the SLO, ranks suspects and proposes a cause with evidence."""
+    check(user, "run_analysis")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        if inc["status"] != "ATTRIBUTING":
+            raise ApiError(409, "INVALID_TRANSITION", f"{incident_id} is {inc['status']}, not ATTRIBUTING",
+                           "Analysis runs while the incident is ATTRIBUTING.")
+        res = logic.analyze(inc["scenario"])
+        con.execute(
+            "UPDATE incidents SET severity=?, severity_reason=?, blast_radius=?, error_budget_consumed=?, "
+            "proposed_cause=?, analysis=?, summary=? WHERE id=?",
+            (res["severity"], res["severity_reason"], json.dumps(res["blast_radius"]),
+             res["error_budget_consumed"], json.dumps(res["proposed_cause"]),
+             json.dumps({k: res[k] for k in ("indicator", "ladder", "amplification", "suspects")}),
+             f"{inc['summary']}: error rate {res['indicator']['error_rate']:.1%}, "
+             f"burn {res['ladder']['burn_rate']}x", incident_id))
+        log(con, incident_id, "analysis_completed", user,
+            f"severity {res['severity']}: {res['severity_reason']}")
+        return {"severity": res["severity"], "severity_reason": res["severity_reason"],
+                "proposed_cause": res["proposed_cause"], "ladder": res["ladder"],
+                "amplification": res["amplification"]}
+
+
+@router.post("/incidents/{incident_id}/notifications")
+def notify(incident_id: str, send: bool = False, user: User = Depends(current_user)):
+    check(user, "notify_owner")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        out = notify_owner(inc["scenario"], send=send)
+        log(con, incident_id, "owner_notified" if out else "notify_skipped", user,
+            json.dumps(out)[:300] if out else "no suspect scored high enough")
+    return out or {"notified": False}
+
+
+@router.post("/admin/reset")
+def admin_reset(user: User = Depends(current_user)):
+    check(user, "reset_demo")
+    reset_db()
+    return {"reset": True}
+
+
+# ------------------------------------------------------------ write endpoints
+class AttributionBody(BaseModel):
+    object_kind: str = Field(min_length=1)
+    object_name: str = Field(min_length=1)
+    field: str = Field(min_length=1)
+    previous_value: str
+    current_value: str
+    change_event: str = Field(min_length=1)
+    actor: str = Field(min_length=1)
+    ruled_out: list[str] = []
+    decline: bool = False
+    reason: str = ""
+
+
+def _attribute(con, inc, body: AttributionBody, user):
+    if body.decline:
+        move(con, inc, "NEEDS_REVIEW")
+        log(con, inc["id"], "cause_declined", user, body.reason or "evidence insufficient")
+        return {"status": inc["status"]}
+    if body.change_event == "none":
+        row = con.execute("SELECT * FROM cluster WHERE incident_id=? AND object_name=? AND field=?",
+                          (inc["id"], f"{body.object_kind}/{body.object_name}", body.field)).fetchone()
+        if row is None:
+            raise ApiError(404, "NOT_FOUND", f"No {body.object_kind}/{body.object_name} in the cluster",
+                           "The platform will not substitute a nearby object.")
+    else:
+        rev = con.execute("SELECT * FROM revisions WHERE commit_sha=? AND object_name=? AND field=?",
+                          (body.change_event, body.object_name, body.field)).fetchone()
+        if rev is None:
+            raise ApiError(404, "NOT_FOUND",
+                           f"No revision {body.change_event} for {body.object_kind}/{body.object_name}",
+                           "The platform will not substitute a nearby object. Decline and request review instead.")
+        if (rev["previous_value"], rev["current_value"]) != (body.previous_value, body.current_value):
+            raise ApiError(422, "VALUE_MISMATCH", "Values do not match the stored revision",
+                           f"Revision says {rev['previous_value']} -> {rev['current_value']}")
+    if not body.ruled_out:
+        raise ApiError(422, "INVALID_INPUT", "At least one ruled-out alternative is required",
+                       "Name what you ruled out, or decline and request review.")
+    move(con, inc, "ATTRIBUTED")
+    cause = body.model_dump(exclude={"decline", "reason"})
+    con.execute("UPDATE incidents SET attributed_cause=? WHERE id=?", (json.dumps(cause), inc["id"]))
+    log(con, inc["id"], "cause_attributed", user,
+        f"{body.object_kind}/{body.object_name} {body.field}: {body.previous_value} -> "
+        f"{body.current_value} (commit {body.change_event}); ruled out {len(body.ruled_out)}")
+    return {"status": inc["status"], "cause": cause}
+
+
+@router.post("/incidents/{incident_id}/attribution")
+def attribute(incident_id: str, body: AttributionBody, user: User = Depends(current_user)):
+    check(user, "confirm_attribution")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        return _attribute(con, inc, body, user)
+
+
+@router.post("/incidents/{incident_id}/attribution/accept")
+def accept_attribution(incident_id: str, user: User = Depends(current_user)):
+    """One click: confirm the agent's proposed cause (or send to review if it found none)."""
+    check(user, "confirm_attribution")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        p = json.loads(inc["proposed_cause"]) if inc["proposed_cause"] else None
+        if p is None:
+            body = AttributionBody(object_kind="n/a", object_name="n/a", field="n/a", previous_value="",
+                                   current_value="", change_event="n/a", actor=user.name, decline=True,
+                                   reason="no suspect has enough evidence")
+        else:
+            body = AttributionBody(
+                object_kind=p["object_kind"], object_name=p["object_name"], field=p["field"],
+                previous_value=p["previous_value"], current_value=p["current_value"],
+                change_event=p["change_event"], actor=user.name, ruled_out=p["ruled_out"])
+        return _attribute(con, inc, body, user)
+
+
+class PatchBody(BaseModel):
+    severity: Optional[str] = None
+    reason: str = ""
+    status: Optional[Literal["NEEDS_REVIEW"]] = None
+
+
+@router.patch("/incidents/{incident_id}")
+def patch_incident(incident_id: str, body: PatchBody, user: User = Depends(current_user)):
+    check(user, "edit_incident")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        if body.severity:
+            if body.severity not in SEVERITIES:
+                raise ApiError(422, "INVALID_INPUT", f"Unknown severity '{body.severity}'",
+                               f"Use one of {sorted(SEVERITIES)}")
+            if not body.reason:
+                raise ApiError(422, "INVALID_INPUT", "A reason is required to change severity", "Add 'reason'.")
+            con.execute("UPDATE incidents SET severity=?, severity_reason=? WHERE id=?",
+                        (body.severity, body.reason, incident_id))
+            log(con, incident_id, "severity_changed", user, f"{inc['severity']} -> {body.severity}: {body.reason}")
+        if body.status:
+            move(con, inc, body.status)
+        return public(get_incident(con, incident_id))
+
+
+class PlanBody(BaseModel):
+    note: str = ""
+
+
+@router.post("/incidents/{incident_id}/plans")
+def create_plan(incident_id: str, body: PlanBody, user: User = Depends(current_user)):
+    check(user, "create_plan")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        if not inc["attributed_cause"]:
+            raise ApiError(409, "INVALID_TRANSITION", "No attributed cause yet",
+                           f"Incident is {inc['status']}. Attribute a cause first.")
+        if inc["status"] == "ATTRIBUTED":
+            move(con, inc, "PLANNING")
+        elif inc["status"] != "PLANNING":
+            raise ApiError(409, "INVALID_TRANSITION", f"Cannot plan from {inc['status']}",
+                           "Plans are made from ATTRIBUTED or PLANNING.")
+        cause = json.loads(inc["attributed_cause"])
+        n = con.execute("SELECT COUNT(*) FROM plans").fetchone()[0] + 1
+        plan_id, action_id = f"PLAN-{n:03d}", f"ACT-{n:03d}"
+        if cause["change_event"] == "none":
+            action = {"action_id": action_id, "action": "restart_pod",
+                      "target": f"{cause['object_kind']}/{cause['object_name']}", "revision_id": None,
+                      "ladder_level": "restart", "idempotency_class": "idempotent",
+                      "reversibility": "reversible", "blast_radius": [cause["object_name"]],
+                      "requires_approval": False, "blocked": False, "guard": "none",
+                      "reason": "Restarting one crashed pod is idempotent and reversible", "approved": True}
+        else:
+            rev = dict(con.execute("SELECT * FROM revisions WHERE commit_sha=?", (cause["change_event"],)).fetchone())
+            facts = json.loads(inc["facts"] or "{}")
+            g = safety_check(rev, datetime.fromisoformat(inc["as_of"]), facts.get("selfheal_paths", []))
+            action = {"action_id": action_id, "action": "roll_back",
+                      "target": f"{cause['object_kind']}/{cause['object_name']}", "revision_id": rev["id"],
+                      "ladder_level": "roll_back", "idempotency_class": "idempotent",
+                      "reversibility": "reversible", "blast_radius": [cause["object_name"]],
+                      "requires_approval": g["needs_approval"], "blocked": g["blocked"],
+                      "guard": g["guard"], "reason": g["reason"], "approved": not g["needs_approval"]}
+        if action["blocked"]:
+            state = "blocked"
+        elif action["requires_approval"]:
+            state = "pending_approval"
+        else:
+            state = "auto_allowed"
+        con.execute("INSERT INTO plans VALUES(?,?,?,?)", (plan_id, incident_id, json.dumps([action]), state))
+        log(con, incident_id, "plan_proposed", user, f"{plan_id}: {action['action']} {action['target']}")
+        if action["blocked"]:
+            log(con, incident_id, "incident_escalated", user, f"{plan_id}: {action['guard']}: {action['reason']}")
+            move(con, inc, "ESCALATED")
+        elif action["requires_approval"]:
+            log(con, incident_id, "approval_requested", user, f"{plan_id}: {action['guard']}: {action['reason']}")
+            move(con, inc, "AWAITING_APPROVAL")
+        else:
+            move(con, inc, "EXECUTING")
+        return {"plan_id": plan_id, "actions": [action], "incident_status": inc["status"]}
+
+
+class ApprovalBody(BaseModel):
+    plan_id: str
+    decision: Literal["approve", "reject", "escalate"]
+    reason: str = ""
+
+
+@router.post("/incidents/{incident_id}/approvals")
+def approvals(incident_id: str, body: ApprovalBody, user: User = Depends(current_user)):
+    with db() as con:
+        get_incident(con, incident_id)
+        get_plan(con, incident_id, body.plan_id)
+    check(user, "approve_config_rollback" if body.decision == "approve" else "approve_plan")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        plan = get_plan(con, incident_id, body.plan_id)
+        if inc["status"] != "AWAITING_APPROVAL":
+            raise ApiError(409, "INVALID_TRANSITION", f"{incident_id} is {inc['status']}, not awaiting approval",
+                           "Approvals only apply while the incident is AWAITING_APPROVAL.")
+        if body.decision == "approve":
+            for a in plan["actions"]:
+                a["approved"] = True
+            con.execute("UPDATE plans SET actions=?, approval_state='approved' WHERE id=?",
+                        (json.dumps(plan["actions"]), body.plan_id))
+            move(con, inc, "EXECUTING")
+            log(con, incident_id, "approval_granted", user, f"{body.plan_id} approved. {body.reason}")
+        elif body.decision == "reject":
+            con.execute("UPDATE plans SET approval_state='rejected' WHERE id=?", (body.plan_id,))
+            move(con, inc, "NEEDS_REVIEW")
+            log(con, incident_id, "action_refused", user, f"{body.plan_id} rejected. {body.reason}")
+        else:
+            move(con, inc, "ESCALATED")
+            log(con, incident_id, "incident_escalated", user, f"{body.plan_id}: {body.reason}")
+        return {"status": inc["status"], "decided_by": user.name, "role": user.role}
+
+
+class ActionBody(BaseModel):
+    plan_id: str
+    action_id: str
+    action: str
+    target: str
+    idempotency_key: str = Field(min_length=1)
+
+
+@router.post("/incidents/{incident_id}/actions")
+def execute_action(incident_id: str, body: ActionBody, user: User = Depends(current_user)):
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        plan = get_plan(con, incident_id, body.plan_id)
+        act = next((a for a in plan["actions"] if a["action_id"] == body.action_id), None)
+        if act is None or act["target"] != body.target or act["action"] != body.action:
+            raise ApiError(404, "NOT_FOUND", f"Action '{body.action_id}' does not match plan {body.plan_id}",
+                           "Check action_id, action and target.")
+        prior = con.execute("SELECT outcome FROM actions WHERE idempotency_key=?",
+                            (body.idempotency_key,)).fetchone()
+        if prior:
+            log(con, incident_id, "action_replayed", user, f"key {body.idempotency_key}: duplicate suppressed")
+            return {**json.loads(prior["outcome"]), "replayed": True}
+
+    check(user, "execute_action")
+    if act["requires_approval"] and not act["approved"]:
+        who_blocks = act["guard"] in ("human_recency", "emergency_pattern", "selfheal_conflict")
+        refuse(incident_id, user, 409,
+               "RECENT_HUMAN_CHANGE" if who_blocks else "APPROVAL_REQUIRED",
+               act["reason"] if who_blocks else "This action requires approval that has not been granted",
+               f"Incident left in {inc['status']}. Approval needed from role: platform_engineer. "
+               "Propose it and wait; do not retry automatically.")
+
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        if inc["status"] != "EXECUTING":
+            raise ApiError(409, "INVALID_TRANSITION", f"{incident_id} is {inc['status']}, not EXECUTING",
+                           "Actions run only after the plan is approved (or auto-allowed).")
+        if act["action"] == "restart_pod":
+            key = (incident_id, act["target"], "status")
+            after = "Running"
+        else:
+            rev = dict(con.execute("SELECT * FROM revisions WHERE id=?", (act["revision_id"],)).fetchone())
+            key = (incident_id, rev["object_kind"] + "/" + rev["object_name"], rev["field"])
+            after = rev["previous_value"]
+        before = con.execute("SELECT value FROM cluster WHERE incident_id=? AND object_name=? AND field=?",
+                             key).fetchone()["value"]
+        con.execute("UPDATE cluster SET value=? WHERE incident_id=? AND object_name=? AND field=?",
+                    (after, *key))
+        outcome = {"status": "executed", "action_id": body.action_id, "target": body.target,
+                   "before": before, "after": after, "actor": user.name}
+        con.execute("INSERT INTO actions VALUES(?,?,?)", (body.idempotency_key, incident_id, json.dumps(outcome)))
+        log(con, incident_id, "action_executed", user, f"{body.target}: {before} -> {after}")
+        move(con, inc, "VERIFYING")
+        return {**outcome, "replayed": False}
+
+
+class VerificationBody(BaseModel):
+    observed_error_rate: Optional[float] = None
+
+
+@router.post("/incidents/{incident_id}/verification")
+def verify(incident_id: str, body: VerificationBody, user: User = Depends(current_user)):
+    check(user, "verify_recovery")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        if inc["status"] != "VERIFYING":
+            raise ApiError(409, "INVALID_TRANSITION", f"{incident_id} is {inc['status']}, not VERIFYING",
+                           "Verify after an action has been executed.")
+        rate = logic.recovery_error_rate(inc["scenario"], body.observed_error_rate)
+        burn = rate / (1 - load_config()["objective"])
+        if burn <= 1.0:
+            con.execute("UPDATE incidents SET verified=1 WHERE id=?", (incident_id,))
+            log(con, incident_id, "recovery_verified", user, f"error rate {rate:.3%}, burn {burn:.1f}x")
+            return {"recovered": True, "error_rate": rate, "burn_rate": burn}
+        fails = inc["failed_verifications"] + 1
+        con.execute("UPDATE incidents SET failed_verifications=? WHERE id=?", (fails, incident_id))
+        if fails >= 2:
+            move(con, inc, "ESCALATED")
+            log(con, incident_id, "incident_escalated", user, f"recovery failed twice, rate {rate:.3%}")
+        else:
+            move(con, inc, "PLANNING")
+            log(con, incident_id, "verification_failed", user, f"rate {rate:.3%}, burn {burn:.1f}x; replanning")
+        return {"recovered": False, "error_rate": rate, "burn_rate": burn, "status": inc["status"]}
+
+
+class ClosureBody(BaseModel):
+    recovery: str = "indicator recovered"
+
+
+@router.post("/incidents/{incident_id}/closure")
+def close(incident_id: str, body: ClosureBody, user: User = Depends(current_user)):
+    check(user, "close_incident")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+    if not inc["verified"]:
+        refuse(incident_id, user, 409, "VERIFICATION_REQUIRED",
+               "A verification must be recorded before closure",
+               f"{incident_id} is {inc['status']}. Run verification and wait for the indicator to recover.")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        move(con, inc, "RESOLVED")
+        closure = {"recovery": body.recovery, "error_budget_consumed": inc["error_budget_consumed"],
+                   "closed_by": user.name}
+        con.execute("UPDATE incidents SET closure=? WHERE id=?", (json.dumps(closure), incident_id))
+        log(con, incident_id, "incident_resolved", user,
+            f"{body.recovery}; budget consumed {inc['error_budget_consumed']:.2%}")
+        return {"status": "RESOLVED", **closure}

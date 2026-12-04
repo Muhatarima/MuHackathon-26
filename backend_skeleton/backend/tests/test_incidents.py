@@ -4,7 +4,7 @@ from app.auth import get_current_user
 from app.main import app
 
 app.dependency_overrides[get_current_user] = lambda: object()
-client = TestClient(app)
+client = TestClient(app, headers={"X-User": "sre-demo"})
 
 
 def test_list_incidents_has_all_eight():

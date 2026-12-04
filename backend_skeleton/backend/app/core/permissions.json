@@ -1,0 +1,56 @@
+{
+  "view_incidents": [
+    "sre",
+    "platform_engineer",
+    "service_owner",
+    "manager",
+    "agent"
+  ],
+  "confirm_attribution": [
+    "sre",
+    "platform_engineer",
+    "service_owner"
+  ],
+  "edit_incident": [
+    "sre",
+    "platform_engineer"
+  ],
+  "create_plan": [
+    "sre",
+    "platform_engineer",
+    "agent"
+  ],
+  "approve_plan": [
+    "sre",
+    "platform_engineer"
+  ],
+  "approve_config_rollback": [
+    "platform_engineer"
+  ],
+  "execute_action": [
+    "sre",
+    "platform_engineer",
+    "agent"
+  ],
+  "verify_recovery": [
+    "sre",
+    "platform_engineer",
+    "agent"
+  ],
+  "close_incident": [
+    "sre"
+  ],
+  "run_analysis": [
+    "sre",
+    "platform_engineer",
+    "agent"
+  ],
+  "notify_owner": [
+    "sre",
+    "platform_engineer",
+    "agent"
+  ],
+  "reset_demo": [
+    "platform_engineer"
+  ]
+}
