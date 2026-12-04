@@ -30,3 +30,9 @@ def test_no_strong_suspect_means_no_notification():
 def test_unknown_incident_is_404():
     assert client.get("/incidents/INC-Z").status_code == 404
     
+
+def test_indicator_for_b_excludes_the_canary():
+    body = client.get("/incidents/INC-B/indicator").json()
+    assert body["indicator"]["removed"]["canary"] == 4080
+    assert body["indicator"]["failed"] == 181
+    assert body["ladder"]["page"] is False

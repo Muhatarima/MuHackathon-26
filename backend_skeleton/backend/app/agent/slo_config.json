@@ -2,6 +2,8 @@
   "objective": 0.999,
   "window_days": 30,
   "exclusions": ["canary", "mesh_rejected", "retry"],
+  "long_window_assumption": "sustained",
+  "page_tiers": [1],
   "ladder": [
     {"tier": 1, "long": "1h", "short": "5m", "burn": 14.4},
     {"tier": 2, "long": "6h", "short": "30m", "burn": 6},

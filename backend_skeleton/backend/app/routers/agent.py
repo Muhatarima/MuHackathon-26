@@ -1,6 +1,8 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.agent.indicator import report
+from app.agent.ladder import evaluate
 from app.agent.notify import notify_owner
 from app.agent.suspects import rank_suspects
 from app.auth import get_current_user
@@ -42,6 +44,12 @@ def get_incident(incident_id: str, db: Session = Depends(get_db),
     if incident is None:
         raise HTTPException(status_code=404, detail="Unknown incident")
     return _out(incident)
+
+
+@router.get("/{incident_id}/indicator")
+def get_indicator(incident_id: str, user=Depends(get_current_user)):
+    scenario = _scenario(incident_id)
+    return {"indicator": report(scenario), "ladder": evaluate(scenario)}
 
 
 @router.get("/{incident_id}/suspects")
