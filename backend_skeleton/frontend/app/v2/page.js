@@ -1,7 +1,7 @@
 "use client";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { api } from "@/lib/api";
+import { api, ROLES } from "@/lib/api";
 
 const W = 720, H = 340, L = 56, R = 24, T = 36, B = 48;
 const X_MIN = -60, X_MAX = 5;
@@ -9,6 +9,47 @@ const x = (m) => L + ((m - X_MIN) / (X_MAX - X_MIN)) * (W - L - R);
 const X_TICKS = [-60, -50, -40, -30, -20, -10, 0, 5];
 const pct = (n) => (n * 100).toFixed(1) + "%";
 const num = (n) => typeof n === "number" && Number.isFinite(n);
+const ROLE_NAME = { "sre-demo": "sre", "platform-demo": "platform", "owner-demo": "owner", "manager-demo": "manager", "auto-agent": "agent" };
+const ALLOWED = {
+  analysis: ["sre", "platform", "agent"],
+  accept: ["sre", "platform", "owner"],
+  plan: ["sre", "platform", "agent"],
+  approve: ["platform"],
+  execute: ["sre", "platform", "agent"],
+  verify: ["sre", "platform", "agent"],
+  close: ["sre"],
+};
+const WHO = {
+  analysis: "an SRE, a platform engineer or an agent",
+  accept: "an SRE, a platform engineer or a service owner",
+  plan: "an SRE, a platform engineer or an agent",
+  approve: "a platform engineer",
+  execute: "an SRE, a platform engineer or an agent",
+  verify: "an SRE, a platform engineer or an agent",
+  close: "an SRE",
+};
+const WHY = {
+  analysis: "The analysis is only available at the start",
+  accept: "Run the analysis first",
+  plan: "Accept a cause first",
+  approve: "Only needed when the plan needs approval",
+  execute: "Needs an approved plan",
+  verify: "Apply the fix first",
+  close: "Check that the fix worked first",
+};
+const STATUS_TEXT = {
+  DETECTED: "Just spotted",
+  ATTRIBUTING: "Looking for the cause",
+  ATTRIBUTED: "Cause found, ready to plan a fix",
+  NEEDS_REVIEW: "Needs a person to take a look",
+  PLANNING: "Planning the fix",
+  AWAITING_APPROVAL: "Waiting for approval",
+  EXECUTING: "Applying the fix",
+  VERIFYING: "Checking the fix worked",
+  RESOLVED: "Fixed",
+  ESCALATED: "Handed to a person",
+  UNATTRIBUTED: "Not enough evidence to find a cause",
+};
 
 function Graph({ points, changeAt }) {
   const pts = points.filter((p) => p.minute_offset >= X_MIN && p.minute_offset <= X_MAX);
@@ -73,17 +114,31 @@ function Timeline() {
   const id = useSearchParams().get("id") || "INC-A";
   const [res, setRes] = useState(null);
   const [ind, setInd] = useState(null);
+  const [inc, setInc] = useState(null);
+  const [role, setRole] = useState(ROLES[0].id);
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  const base = "/incidents/" + encodeURIComponent(id);
+
+  const load = useCallback(async () => {
+    const [t, i, d] = await Promise.all([
+      api(base + "/timeline", { user: "sre-demo" }),
+      api(base + "/indicator", { user: "sre-demo" }),
+      api(base, { user: "sre-demo" }),
+    ]);
+    setRes(t);
+    setInd(i.ok ? i.data?.indicator || i.data : null);
+    setInc(d.ok ? d.data : null);
+  }, [base]);
 
   useEffect(() => {
-    let live = true;
     setRes(null);
     setInd(null);
-    api("/incidents/" + encodeURIComponent(id) + "/timeline", { user: "sre-demo" })
-      .then((r) => { if (live) setRes(r); });
-    api("/incidents/" + encodeURIComponent(id) + "/indicator", { user: "sre-demo" })
-      .then((r) => { if (live) setInd(r.ok ? r.data?.indicator || r.data : null); });
-    return () => { live = false; };
-  }, [id]);
+    setInc(null);
+    setMsg(null);
+    load();
+  }, [load]);
 
   const points = res?.ok ? res.data?.points || [] : [];
   const boxes = [
@@ -93,11 +148,56 @@ function Timeline() {
     num(ind?.failed) && num(ind?.counted) && ["Requests that failed", ind.failed.toLocaleString("en-US") + " of " + ind.counted.toLocaleString("en-US")],
   ].filter(Boolean);
 
+  const rn = ROLE_NAME[role];
+  const status = inc?.status;
+  const plan = inc?.plans?.length ? inc.plans[inc.plans.length - 1] : null;
+  const action = plan?.actions?.[0];
+  const steps = [
+    { k: "analysis", label: "Analyze", ready: status === "ATTRIBUTING" && !inc?.proposed_cause, path: base + "/analysis", done: "The analysis is finished." },
+    { k: "accept", label: "Accept cause", ready: status === "ATTRIBUTING" && !!inc?.proposed_cause, path: base + "/attribution/accept", done: "The cause was accepted." },
+    { k: "plan", label: "Create plan", ready: status === "ATTRIBUTED" || status === "PLANNING", path: base + "/plans", body: { note: "" }, done: "A plan was created." },
+    { k: "approve", label: "Approve", ready: status === "AWAITING_APPROVAL", path: base + "/approvals", body: plan && { plan_id: plan.id, decision: "approve", reason: "approved from dashboard" }, done: "The plan was approved." },
+    { k: "execute", label: "Execute", ready: status === "EXECUTING" && !!action, path: base + "/actions", body: action && { plan_id: plan.id, action_id: action.action_id, action: action.action, target: action.target, idempotency_key: plan.id + "-" + action.action_id }, done: "The fix was applied." },
+    { k: "verify", label: "Verify", ready: status === "VERIFYING" && !inc?.verified, path: base + "/verification", done: "The fix was checked." },
+    { k: "close", label: "Close", ready: !!inc?.verified && status !== "RESOLVED", path: base + "/closure", done: "This error is closed." },
+  ];
+  const next = steps.find((s) => s.ready);
+  const nextText = !inc ? "" : status === "RESOLVED" ? "All done. There is nothing more to do."
+    : !next ? "There is nothing to do right now."
+    : ALLOWED[next.k].includes(rn) ? "Next: press “" + next.label + "”."
+    : "Next: “" + next.label + "”. Only " + WHO[next.k] + " can do this, so change who you are acting as.";
+
+  async function run(s) {
+    setBusy(true);
+    const r = await api(s.path, { method: "POST", body: s.body || {}, user: role });
+    setBusy(false);
+    if (r.ok) setMsg({ bad: false, text: s.done });
+    else {
+      const d = r.data || {};
+      setMsg({ bad: true, text: [d.message || "That did not work", typeof d.detail === "string" && d.detail].filter(Boolean).join(". ") + "." });
+    }
+    await load();
+  }
+
   return (
     <section className="v2-fade rounded-2xl border border-white/10 bg-white/[0.03] p-6 shadow-[0_0_60px_-20px_rgba(255,122,26,0.35)]">
-      <h1 className="text-lg font-semibold tracking-tight">
-        {id.replace(/^INC-/, "Incident ")} <span className="text-zinc-400 font-normal">· failing requests</span>
-      </h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-lg font-semibold tracking-tight">
+          {id.replace(/^INC-/, "Error ")} <span className="text-zinc-400 font-normal">· failing requests</span>
+        </h1>
+        <label className="flex items-center gap-2 text-sm text-zinc-400" htmlFor="v2role">
+          Acting as
+          <select id="v2role" value={role} onChange={(e) => { setRole(e.target.value); setMsg(null); }}
+                  className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-zinc-100 outline-none transition-colors focus:border-[#ff7a1a]/60">
+            {ROLES.map((r) => <option key={r.id} value={r.id} className="bg-[#0a0a0c]">{r.label}</option>)}
+          </select>
+        </label>
+      </div>
+      {inc && (
+        <span className="mt-3 inline-block rounded-full border border-[#ff7a1a]/40 bg-[#ff7a1a]/10 px-3 py-1 text-xs text-[#ffb347] transition-colors duration-300">
+          {STATUS_TEXT[status] || String(status).toLowerCase().replaceAll("_", " ")}
+        </span>
+      )}
       <div className="mt-4">
         {!res && <p className="text-sm text-zinc-500">Loading...</p>}
         {res && !res.ok && (
@@ -105,7 +205,7 @@ function Timeline() {
         )}
         {res?.ok && points.length === 0 && (
           <p className="text-sm text-zinc-400">
-            No per-minute data for this incident, so there is nothing to graph.
+            No minute-by-minute data for this error, so there is nothing to graph.
           </p>
         )}
         {res?.ok && points.length > 0 && (
@@ -128,6 +228,27 @@ function Timeline() {
           ))}
         </div>
       )}
+      {inc && (
+        <>
+          <div className="mt-6 flex gap-2 overflow-x-auto pb-1">
+            {steps.map((s) => {
+              const roleOk = ALLOWED[s.k].includes(rn);
+              const on = roleOk && s.ready && !busy;
+              return (
+                <button key={s.k} disabled={!on} onClick={() => run(s)}
+                        title={!roleOk ? "Only " + WHO[s.k] + " can do this" : !s.ready ? WHY[s.k] : s.label}
+                        className={"flex-1 whitespace-nowrap rounded-2xl px-4 py-4 text-base font-semibold transition-all duration-300 " +
+                          (on ? "bg-gradient-to-b from-[#ffb347] to-[#ff7a1a] text-black shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_0_28px_rgba(255,122,26,0.55)] hover:brightness-110"
+                              : "cursor-not-allowed border border-white/10 bg-white/5 text-zinc-500")}>
+                  {s.label}
+                </button>
+              );
+            })}
+          </div>
+          {msg && <p key={msg.text} className={"v2-fade mt-4 text-sm " + (msg.bad ? "text-red-300" : "text-zinc-200")}>{msg.text}</p>}
+          <p className="mt-1 text-sm text-zinc-400">{nextText}</p>
+        </>
+      )}
     </section>
   );
 }
@@ -141,7 +262,7 @@ export default function Page() {
         .v2-draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: v2draw 2.2s cubic-bezier(.4,0,.2,1) .3s forwards; }
         .v2-fade { animation: v2fade .8s ease-out both; }
       `}</style>
-      <div className="mx-auto max-w-3xl">
+      <div className="mx-auto max-w-4xl">
         <Suspense fallback={<p className="text-sm text-zinc-500">Loading...</p>}>
           <Timeline />
         </Suspense>
