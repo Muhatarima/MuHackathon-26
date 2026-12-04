@@ -6,7 +6,7 @@ from app.config import settings
 DEFAULT_MODEL = "gemini-2.5-flash"
 
 
-def generate_json(system, user, timeout=30, key=None, model=None):
+def generate_json(system, user, timeout=30, key=None, model=None, json_mode=True):
     """One Gemini call that returns the model's JSON text. Raises on any failure."""
     key = key or settings.GEMINI_API_KEY
     if not key:
@@ -15,10 +15,13 @@ def generate_json(system, user, timeout=30, key=None, model=None):
     if not str(model).startswith("gemini"):
         model = DEFAULT_MODEL
     url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent"
+    config = {"temperature": 0}
+    if json_mode:
+        config["responseMimeType"] = "application/json"
     body = {
         "systemInstruction": {"parts": [{"text": system}]},
         "contents": [{"role": "user", "parts": [{"text": user}]}],
-        "generationConfig": {"responseMimeType": "application/json", "temperature": 0},
+        "generationConfig": config,
     }
     req = urllib.request.Request(
         url, data=json.dumps(body).encode(),
