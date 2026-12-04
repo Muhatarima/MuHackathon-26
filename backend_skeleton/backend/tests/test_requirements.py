@@ -224,3 +224,24 @@ def test_H_fix_fails_twice_then_escalates(c):
     c.post(f"/incidents/{i}/actions", headers=AGENT, json=body(p2, "h2"))
     r = c.post(f"/incidents/{i}/verification", headers=AGENT, json={}).json()
     assert r["status"] == "ESCALATED"
+
+
+# ---------------------------------------------------------------- 6. role screens
+def test_owner_reject_records_correction_and_sends_to_review(c):
+    c.post("/incidents/INC-A/analysis", headers=AGENT)
+    r = c.post("/incidents/INC-A/ai-corrections", headers=OWN, json={
+        "target": "attribution", "original": "DestinationRule/ledger-service maxConnections",
+        "corrected": "rejected by service owner", "reason": "freeze was approved"})
+    assert r.status_code == 200
+    r = c.post("/incidents/INC-A/attribution", headers=OWN, json={
+        "object_kind": "n/a", "object_name": "n/a", "field": "n/a", "previous_value": "", "current_value": "",
+        "change_event": "n/a", "actor": "owner-demo", "decline": True, "reason": "Rejected by service owner"})
+    assert r.status_code == 200 and r.json()["status"] == "NEEDS_REVIEW"
+    kinds = [h["event_type"] for h in events(c, "INC-A")]
+    assert "ai_correction_recorded" in kinds and "cause_declined" in kinds
+
+
+def test_manager_sees_budget_but_cannot_act(c):
+    b = c.get("/budget", headers=MGR).json()
+    assert b["incidents"] == sorted(b["incidents"], key=lambda x: -x["error_budget_consumed"])
+    assert c.post("/incidents/INC-A/attribution/accept", headers=MGR).status_code == 403

@@ -6,7 +6,7 @@ Every request goes through three steps: the role check, then the route (validati
 
 | Role | Demo user | Can do |
 |---|---|---|
-| SRE | `sre-demo` | View, run analysis, confirm cause, edit severity, create plan, reject or escalate (cannot approve), execute, verify, notify, **close** |
+| SRE | `sre-demo` | View, run analysis, confirm cause, edit severity, create plan, reject or escalate (cannot approve), execute, verify, notify, correct AI, **close**, **reopen** |
 | Platform engineer | `platform-demo` | Same as the SRE, plus **approve config rollbacks** and reset the demo. Cannot close |
 | Service owner | `owner-demo` | View and confirm attribution |
 | Manager | `manager-demo` | View only |
@@ -17,12 +17,16 @@ Only the platform engineer can approve a rollback. Only the SRE can close an inc
 ## Endpoints by layer
 
 - **Read:** `/incidents`, `/incidents/{id}`, `/services`, `/slo`, `/revisions`, `/history/{id}`, `/observations`, `/incidents/{id}/indicator`, `/incidents/{id}/suspects`, `/budget` (manager view), `/collector/status`
-- **Agent steps:** `/analysis`, `/ai-analysis` (GET latest, POST retry), `/ai-corrections`, `/attribution/accept`, `/notifications`
+- **Agent steps:** `/analysis`, `/narrative`, `/ai-analysis` (GET latest, POST retry), `/ai-corrections`, `/attribution/accept`, `/notifications`
 - **Collect stage:** `/collector/ingest/{scenario}`, `/collector/outage`, `/collector/recover`
 - **Decisions:** `/attribution`, `/plans`, `/approvals`
 - **Action:** `/actions`, `/verification`
-- **Human close:** `/closure`
+- **Human close:** `/closure`, `/reopen` (RESOLVED back to ATTRIBUTING, reason required, every earlier closure kept in `closure_history`)
 - **Demo only:** `/admin/reset`
+
+## Lifecycle, guards and errors
+
+The full lifecycle table, safety guards, error codes and the three-minute demo script are in the root `README.md`. The three 409s a caller must tell apart are `RECENT_HUMAN_CHANGE`, `APPROVAL_REQUIRED` (plus `SELFHEAL_CONFLICT`) and `INVALID_TRANSITION`; closing without verification is `VERIFICATION_REQUIRED`. Invalid input (422) uses the same `{error, message, detail}` body. A repeated verification returns the original result and logs `action_replayed` instead of a second `recovery_verified`.
 
 ## Order of checks
 
@@ -54,7 +58,8 @@ Other writes check the role first, then that the incident exists, then the lifec
 - **Model does:** log-to-failure-mode mapping, diff intent, trace correlation, narrative.
 - **Rules decide:** severity, the safety chain, lifecycle, approvals. The model only moves a suspect's score; the same 50-point bar decides whether a cause is proposed.
 - **Guards:** cited IDs not in the fixture are dropped and reported. No probabilities are shown. If the model is unsure the run is marked `needs_manual_review`; if the API is down the run is stored as `unavailable` with its input and the rule-based flow continues. Operators can record a correction beside the original.
-- **Observed limitation:** to be filled in from a live run before the demo. Not yet observed in a live run, so none is claimed here.
+- **Limitation:** not yet observed in a live run, so none is claimed as observed. By construction the model sees only the five-minute window and the citation check proves an ID exists, not that the reasoning is true; the UI shows unknowns and a human accepts the cause. Replace with a real observation after a live run.
+- A model that cannot interpret the evidence sets the incident to NEEDS_REVIEW with the input kept; the operator resumes with `PATCH status=ATTRIBUTING`.
 
 ## Collect and Learn stages (Part II)
 
@@ -65,6 +70,7 @@ Other writes check the role first, then that the incident exists, then the lifec
 
 ## Not done
 
+- Part II was out of scope for this pass. The Collector config, degraded-mode model and Learn event above were built earlier and are kept; nothing beyond them was started.
 - Commit, merge and sync times are not recorded separately; fixtures only carry the commit time.
 - No real OpenTelemetry Collector or backends are running. Scenarios I to R and requirements R8 to R17 are untouched because those pages have not been read.
 - No duplicate/recurrence linking between incidents.

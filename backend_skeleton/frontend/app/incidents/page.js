@@ -67,6 +67,22 @@ export default function Incidents() {
   const verify = () => run(() => post(`${base}/verification`, "auto-agent"));
   const close = () => run(() => post(`${base}/closure`, user));
   const resume = () => run(() => ops(base, user, { method: "PATCH", body: JSON.stringify({ status: "ATTRIBUTING" }) }));
+  const ownerReject = () => run(async () => {
+    const reason = window.prompt("Why do you reject this attribution?") || "";
+    if (!reason) return;
+    await post(`${base}/ai-corrections`, user, {
+      target: "attribution", original: cause ? `${cause.object_kind}/${cause.object_name} ${cause.field}` : "",
+      corrected: "rejected by service owner", reason,
+    });
+    await post(`${base}/attribution`, user, {
+      object_kind: "n/a", object_name: "n/a", field: "n/a", previous_value: "", current_value: "",
+      change_event: "n/a", actor: user, decline: true, reason: `Rejected by service owner: ${reason}`,
+    });
+  });
+  const reopen = () => run(async () => {
+    const reason = window.prompt("Why is this being reopened?") || "";
+    if (reason) await post(`${base}/reopen`, user, { reason });
+  });
   const runAi = () => run(() => post(`${base}/ai-analysis`, user));
   const correct = () => run(async () => {
     await post(`${base}/ai-corrections`, user, fix);
@@ -171,6 +187,31 @@ export default function Incidents() {
             </div>
           </section>
 
+          {user === "owner-demo" && cause && (
+            <section className="border-2 border-blue-500 p-3 rounded text-sm space-y-2">
+              <h2 className="font-bold">Service owner: does this attribution name your service?</h2>
+              <p>The platform names <b>{cause.object_kind}/{cause.object_name}</b> ({cause.field}: {cause.previous_value} → {cause.current_value}, commit {cause.change_event}).</p>
+              <p>Evidence you can check: {Object.values(cause.evidence || {}).flat().map((id) => <code key={id} className="mr-2">{id}</code>)}</p>
+              {cause.ruled_out?.length > 0 && <p>Ruled out: {cause.ruled_out.join("; ")}</p>}
+              {inc.status === "ATTRIBUTING" ? (
+                <div className="flex gap-2"><Btn busy={busy} onClick={accept}>Accept</Btn><Btn busy={busy} onClick={ownerReject}>Reject (records a correction)</Btn></div>
+              ) : <p className="opacity-70">Already {inc.status}; nothing to decide.</p>}
+            </section>
+          )}
+
+          {user === "platform-demo" && act && inc.attributed_cause && (
+            <section className="border-2 border-purple-500 p-3 rounded text-sm space-y-1">
+              <h2 className="font-bold">Platform engineer: the change and the proof</h2>
+              <p>Set <b>{inc.attributed_cause.object_kind}/{inc.attributed_cause.object_name}</b> field <code>{inc.attributed_cause.field}</code> back to <b>{inc.attributed_cause.previous_value}</b> (currently {inc.attributed_cause.current_value}).</p>
+              <ul className="list-disc pl-5">
+                <li>Guard that fired: <b>{act.guard}</b>. {act.reason}</li>
+                <li>Self-heal conflict: {act.guard === "selfheal_conflict" ? "YES, a controller would revert this within 30 seconds" : "none found for this path"}</li>
+                <li>Recent human change: {act.guard === "human_recency" ? "YES, approval needed" : "no"}</li>
+                <li>Idempotent: {act.idempotency_class}. Reversible: {act.reversibility}. Blast radius: {(act.blast_radius || []).join(", ")}</li>
+              </ul>
+            </section>
+          )}
+
           <section className="space-y-2">
             <h2 className="font-bold">AI reading of the evidence</h2>
             {ai?.status === "unavailable" && (
@@ -238,8 +279,17 @@ export default function Incidents() {
               {inc.status === "EXECUTING" && <Btn busy={busy} onClick={execute}>Execute (agent)</Btn>}
               {inc.status === "VERIFYING" && <Btn busy={busy} onClick={verify}>Verify recovery</Btn>}
               {inc.verified === 1 && inc.status === "VERIFYING" && <Btn busy={busy} onClick={close}>Close incident</Btn>}
+              {inc.status === "RESOLVED" && user === "sre-demo" && <Btn busy={busy} onClick={reopen}>Reopen</Btn>}
             </div>
           </section>
+
+          {inc.closure_history?.length > 0 && (
+            <section className="text-sm space-y-1">
+              <h2 className="font-bold">Closures (kept on reopen)</h2>
+              <ul className="list-disc pl-5">{inc.closure_history.map((cl, n) => (
+                <li key={n}>{fmtTime(cl.closed_at)} by {cl.closed_by}: {cl.recovery}; budget consumed {(cl.error_budget_consumed * 100).toFixed(2)}%</li>))}</ul>
+            </section>
+          )}
 
           <section className="space-y-1">
             <h2 className="font-bold">Timeline</h2>
