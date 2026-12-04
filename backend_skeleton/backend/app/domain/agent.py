@@ -42,8 +42,10 @@ def run_agent(ports, reasoning, level: str, killed, budget: g.Budget, emit, exec
     changes_report = None
     sanitized: dict = {}
 
-    def stop(guard, detail, step):
+    def stop(guard, detail, step, emit_it=True):
         out["status"], out["escalation"] = "escalated", {"guard": guard, "reason": detail}
+        if not emit_it:
+            return          # the step event already carries the stop decision
         emit({"step": step, "tool": None, "guardrails": [{"name": guard, "decision": "stop", "detail": detail}],
               "summary": "run stopped; escalating with the trajectory"})
 
@@ -114,7 +116,9 @@ def run_agent(ports, reasoning, level: str, killed, budget: g.Budget, emit, exec
             ev["guardrails"].append({"name": s.guard, "decision": "stop", "detail": s.detail})
             ev["duration_ms"] = round((time.monotonic() - started) * 1000)
             emit(ev)
-            stop(s.guard, s.detail, step + 1)
+            stop(s.guard, s.detail, step, emit_it=False)
+            out["budget_used"] = {"steps": step, "tool_calls": tool_calls, "tokens": tokens,
+                                  "seconds": round(time.monotonic() - t0, 2), "limits": budget.as_dict()}
             return out
         except g.Rejection as r:
             ev["guardrails"].append({"name": r.guard, "decision": "rejected", "detail": r.detail})

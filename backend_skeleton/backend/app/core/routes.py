@@ -518,7 +518,9 @@ def create_plan(incident_id: str, body: PlanBody, user: User = Depends(current_u
             rev = dict(con.execute("SELECT * FROM revisions WHERE commit_sha=? AND object_name=? AND field=?",
                                    (cause["change_event"], cause["object_name"], cause["field"])).fetchone())
             facts = json.loads(inc["facts"] or "{}")
-            g = safety_check(rev, datetime.fromisoformat(inc["as_of"]), facts.get("selfheal_paths", []))
+            from app.core import agent_routes
+            g = safety_check(rev, datetime.fromisoformat(inc["as_of"]), facts.get("selfheal_paths", []),
+                             agent_routes.effective_level(con))
             action = {"action_id": action_id, "action": "roll_back",
                       "target": f"{cause['object_kind']}/{cause['object_name']}", "revision_id": rev["id"],
                       "ladder_level": "roll_back", "idempotency_class": "idempotent",
@@ -638,6 +640,12 @@ def execute_action(incident_id: str, body: ActionBody, user: User = Depends(curr
                    "before": before, "after": after, "actor": user.name}
         con.execute("INSERT INTO actions VALUES(?,?,?)", (body.idempotency_key, incident_id, json.dumps(outcome)))
         log(con, incident_id, "action_executed", user, f"{body.target}: {before} -> {after}")
+        # same transaction as the state change: never lost, never duplicated (unique key)
+        from app.adapters import outbox
+        outbox.enqueue(con, body.idempotency_key, "action_dispatch", {"incident": incident_id, "action": act["action"],
+                       "target": body.target, "adapter": "simulated-cluster"}, now_iso())
+        outbox.enqueue(con, f"notify-{body.idempotency_key}", "notification",
+                       {"incident": incident_id, "text": f"{body.target} {before} -> {after}"}, now_iso())
         move(con, inc, "VERIFYING")
         return {**outcome, "replayed": False}
 

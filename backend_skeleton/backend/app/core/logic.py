@@ -29,29 +29,11 @@ def is_human(author: str) -> bool:
     return "@" in author and "bot" not in name
 
 
-def safety_check(rev: dict, as_of: datetime, selfheal_paths: list) -> dict:
-    """Chain of guards. The first guard that fires wins."""
-    if rev["repository"] in selfheal_paths:
-        return {
-            "needs_approval": True, "blocked": True, "guard": "selfheal_conflict",
-            "reason": (f"A GitOps controller with self-heal owns {rev['repository']} and reverts "
-                       "out-of-band changes within 30 seconds; a direct rollback would be reverted"),
-        }
-    committed = datetime.fromisoformat(rev["committed_at"])
-    age_min = (as_of - committed).total_seconds() / 60
-    if is_human(rev["author"]) and 0 <= age_min < HUMAN_RECENCY_MIN:
-        return {
-            "needs_approval": True, "blocked": False, "guard": "human_recency",
-            "reason": (f"{rev['author']} changed this {age_min:.0f} minutes ago "
-                       f"(commit {rev['commit_sha']}, limit {HUMAN_RECENCY_MIN} minutes)"),
-        }
-    if rev["is_emergency"] or rev["message"].upper().startswith(EMERGENCY_PREFIX):
-        return {
-            "needs_approval": True, "blocked": False, "guard": "emergency_pattern",
-            "reason": f"Commit {rev['commit_sha']} matches the emergency pattern: a human made it deliberately",
-        }
-    return {"needs_approval": False, "blocked": False, "guard": "none",
-            "reason": "Idempotent and reversible, no recent human or emergency change"}
+def safety_check(rev: dict, as_of: datetime, selfheal_paths: list, autonomy: str = "L1") -> dict:
+    """Delegates to the domain chain of responsibility (human-recency, emergency, self-heal, sync window,
+    idempotency, blast radius, autonomy, approval). Blocks outrank asks."""
+    from app.domain.safety import Ctx, evaluate
+    return evaluate(Ctx(rev=rev, as_of=as_of, selfheal_paths=selfheal_paths, autonomy=autonomy))
 
 
 def recovery_error_rate(scenario: str, override):
