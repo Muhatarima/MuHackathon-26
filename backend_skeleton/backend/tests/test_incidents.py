@@ -1,0 +1,32 @@
+from fastapi.testclient import TestClient
+
+from app.auth import get_current_user
+from app.main import app
+
+app.dependency_overrides[get_current_user] = lambda: object()
+client = TestClient(app)
+
+
+def test_list_incidents_has_all_eight():
+    r = client.get("/incidents")
+    assert r.status_code == 200
+    assert [i["id"] for i in r.json()] == [f"INC-{c}" for c in "ABCDEFGH"]
+
+
+def test_suspects_for_a_puts_ledger_first():
+    r = client.get("/incidents/INC-A/suspects")
+    assert r.status_code == 200
+    top = r.json()[0]
+    assert top["change_id"] == "CFG-014"
+    assert top["object"] == "ledger-service"
+    assert top["score"] == 90
+
+
+def test_no_strong_suspect_means_no_notification():
+    r = client.post("/incidents/INC-C/notifications")
+    assert r.json()["notified"] is False
+
+
+def test_unknown_incident_is_404():
+    assert client.get("/incidents/INC-Z").status_code == 404
+    
