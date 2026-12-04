@@ -1,5 +1,6 @@
 """The 13 statement endpoints plus agent extensions, on the real fixtures."""
 import json
+import math
 from datetime import datetime
 from typing import Literal, Optional
 
@@ -205,6 +206,41 @@ def suspects(incident_id: str, user: User = Depends(current_user)):
         return agent_routes.advanced_suspects(inc["scenario"])
     return [{"change_id": s["change"]["id"], "object": s["change"]["object_name"], "score": s["score"],
              "reasons": s["reasons"], "change": s["change"]} for s in rank_suspects(inc["scenario"])]
+
+
+BASELINE_ERROR_RATE = 0.001   # synthetic 0.1% reference line, not measured data
+
+
+@router.get("/incidents/{incident_id}/timeline")
+def timeline(incident_id: str, user: User = Depends(current_user)):
+    check(user, "view_incidents")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+    from app.adapters import fixture as fx
+    from app.core import agent_routes
+    d = fx.load(inc["scenario"])
+    ro = d.get("request_observations")
+    if not ro:
+        ind = agent_routes.advanced_indicator(inc["scenario"])[0]
+        return {"points": [], "change_at": None,
+                "metric_total": {"counted": ind["counted"], "failed": ind["failed"],
+                                 "error_rate": ind["error_rate"]}}
+    t, o = ro["columns"].index("timestamp"), ro["columns"].index("outcome")
+    total, failed = {}, {}
+    for row in ro["rows"]:
+        m = row[t] // 60
+        total[m] = total.get(m, 0) + 1
+        failed[m] = failed.get(m, 0) + (row[o] == "error")
+    points = [{"minute_offset": m, "error_rate": round(failed[m] / total[m], 4)} for m in sorted(total)]
+    sus = suspects(incident_id, user)
+    synced = sus[0]["change"].get("synced_at") if sus else None
+    change_at, baseline = None, []
+    if synced:
+        start = datetime.fromisoformat(d["window"]["start"])
+        change_at = round((datetime.fromisoformat(synced) - start).total_seconds() / 60, 2)
+        baseline = [{"minute_offset": m, "error_rate": BASELINE_ERROR_RATE}
+                    for m in range(math.ceil(change_at - 60), math.ceil(change_at))]
+    return {"points": baseline + points, "change_at": change_at}
 
 
 # ------------------------------------------------------------ agent: analysis + notification
