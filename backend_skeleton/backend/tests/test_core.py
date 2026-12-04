@@ -94,3 +94,11 @@ def test_errors(c):
     assert c.get("/incidents", headers={"X-User": "nobody"}).status_code == 401
     r = c.post("/incidents/INC-A/plans", json={}, headers=AGENT)
     assert r.status_code == 409 and set(r.json()) == {"error", "message", "detail"}
+
+
+def test_show_incident_has_rates_before_analysis(c):
+    r = c.get("/incidents/INC-A", headers=SRE).json()
+    assert r["analysis"] is None and r["error_rate"] > 0 and r["burn_rate"] > 0
+    c.post("/incidents/INC-A/analysis", headers=AGENT)
+    r2 = c.get("/incidents/INC-A", headers=SRE).json()
+    assert r2["error_rate"] == r["error_rate"] and r2["burn_rate"] == r["burn_rate"]

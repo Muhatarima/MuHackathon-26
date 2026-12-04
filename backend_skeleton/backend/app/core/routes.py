@@ -123,7 +123,14 @@ def show_incident(incident_id: str, user: User = Depends(current_user)):
                                                 (incident_id,))]
     for p in plans:
         p["actions"] = json.loads(p["actions"])
-    return {**public(inc), "plans": plans, "history": hist, "cluster": cluster}
+    inc = public(inc)
+    # Error rate and burn rate are always present: from the stored analysis, else measured live.
+    if inc.get("analysis"):
+        ind, lad = inc["analysis"]["indicator"], inc["analysis"]["ladder"]
+    else:
+        ind, lad = report(inc["scenario"]), logic.evaluate(inc["scenario"])
+    return {**inc, "error_rate": ind["error_rate"], "burn_rate": lad["burn_rate"],
+            "plans": plans, "history": hist, "cluster": cluster}
 
 
 @router.get("/revisions")
