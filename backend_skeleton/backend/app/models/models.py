@@ -3,6 +3,7 @@ from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey
 from sqlalchemy.orm import relationship
 from app.database import Base
 
+
 class User(Base):
     __tablename__ = "users"
 
@@ -12,6 +13,7 @@ class User(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     items = relationship("Item", back_populates="owner", cascade="all, delete-orphan")
+
 
 class Item(Base):
     __tablename__ = "items"
@@ -23,3 +25,14 @@ class Item(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
     owner = relationship("User", back_populates="items")
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+
+    id = Column(String, primary_key=True)
+    summary = Column(String, nullable=False)
+    severity = Column(String, nullable=True)
+    status = Column(String, nullable=False, default="DETECTED")
+    attributed_cause = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)

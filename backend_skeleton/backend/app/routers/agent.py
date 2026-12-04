@@ -1,8 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
 
 from app.agent.notify import notify_owner
 from app.agent.suspects import rank_suspects
 from app.auth import get_current_user
+from app.database import get_db
+from app.models.models import Incident
 
 router = APIRouter(prefix="/incidents", tags=["incidents"])
 
@@ -14,6 +17,31 @@ def _scenario(incident_id: str) -> str:
     if letter not in SCENARIOS:
         raise HTTPException(status_code=404, detail="Unknown incident")
     return letter
+
+
+def _out(i: Incident) -> dict:
+    return {
+        "id": i.id,
+        "summary": i.summary,
+        "severity": i.severity,
+        "status": i.status,
+        "attributed_cause": i.attributed_cause,
+        "created_at": i.created_at.isoformat() if i.created_at else None,
+    }
+
+
+@router.get("")
+def list_incidents(db: Session = Depends(get_db), user=Depends(get_current_user)):
+    return [_out(i) for i in db.query(Incident).order_by(Incident.id).all()]
+
+
+@router.get("/{incident_id}")
+def get_incident(incident_id: str, db: Session = Depends(get_db),
+                 user=Depends(get_current_user)):
+    incident = db.get(Incident, incident_id.upper())
+    if incident is None:
+        raise HTTPException(status_code=404, detail="Unknown incident")
+    return _out(incident)
 
 
 @router.get("/{incident_id}/suspects")
