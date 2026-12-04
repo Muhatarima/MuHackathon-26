@@ -37,3 +37,21 @@ Other writes check the role first, then that the incident exists, then the lifec
 | Suspected cause with evidence | `POST /analysis`, then `POST /attribution/accept` |
 | Plan, warning, Approve/Reject | `POST /plans`, then `POST /approvals` |
 | Timeline | `history` in `GET /incidents/{id}` |
+
+## Demo talking points
+
+**Kubernetes.** Software that runs and restarts containers across many machines. We only use a few ideas: a Pod is one running copy of a service, and CrashLoopBackOff means a pod keeps crashing and restarting (scenario E). We simulate the cluster; we don't run real Kubernetes.
+
+**SRE.** Keeping a service reliable with numbers, not guesses: the SLO (the promise), the error budget (allowed failures) and the burn rate (how fast the budget is being spent). Our agent does the first-responder work of an SRE.
+
+**Agent.** A program that observes, decides, acts and checks its own result. Ours measures the SLO burn, finds the suspect change, decides whether the action is safe, fixes it, verifies, and leaves closing to a human. It acts on its own only when the action is safe; otherwise it asks a human.
+- Not an RL agent: it is rule-based with guard checks, because incident response needs predictable, explainable decisions.
+- Not an LLM agent on the critical path: the decisions are deterministic code (`app/core/logic.py`).
+- Note: "on its own" describes the intended flow. The `execute` permission is not agent-only; SRE and platform engineers can also run `/actions`.
+
+**Architecture in 20 seconds.** A browser page calls a FastAPI backend. Each request goes through a role check, then routes, then the logic and agent modules. State lives in SQLite and scenarios come from fixture files. The layers are separate, so the fake cluster can be swapped for a real one.
+
+**Why humans stay in the loop.**
+- A person changed the config less than 30 minutes ago, so we ask first.
+- A self-heal controller would undo our fix, so we escalate (scenario G).
+- Only a platform engineer approves a config rollback, and only an SRE closes an incident.
