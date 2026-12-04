@@ -66,5 +66,8 @@
   "manage_collector": [
     "sre",
     "platform_engineer"
+  ],
+  "reopen_incident": [
+    "sre"
   ]
 }

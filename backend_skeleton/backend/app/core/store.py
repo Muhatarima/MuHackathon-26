@@ -24,7 +24,8 @@ CREATE TABLE IF NOT EXISTS revisions(id TEXT PRIMARY KEY, repository TEXT, path 
 CREATE TABLE IF NOT EXISTS incidents(id TEXT PRIMARY KEY, scenario TEXT, summary TEXT, status TEXT,
   severity TEXT, severity_reason TEXT, attributed_cause TEXT, proposed_cause TEXT, analysis TEXT,
   facts TEXT, blast_radius TEXT, error_budget_consumed REAL, as_of TEXT,
-  verified INTEGER DEFAULT 0, failed_verifications INTEGER DEFAULT 0, closure TEXT);
+  verified INTEGER DEFAULT 0, failed_verifications INTEGER DEFAULT 0, closure TEXT,
+  closure_history TEXT DEFAULT '[]', verification TEXT);
 CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, incident_id TEXT, actions TEXT, approval_state TEXT);
 CREATE TABLE IF NOT EXISTS actions(idempotency_key TEXT PRIMARY KEY, incident_id TEXT, outcome TEXT);
 CREATE TABLE IF NOT EXISTS cluster(incident_id TEXT, object_name TEXT, field TEXT, value TEXT,
@@ -65,9 +66,18 @@ def reset_db() -> None:
     seed()
 
 
+def _migrate(con) -> None:
+    """Older core.db files lack the newer columns."""
+    have = {r["name"] for r in con.execute("PRAGMA table_info(incidents)")}
+    for col, ddl in (("closure_history", "TEXT DEFAULT '[]'"), ("verification", "TEXT")):
+        if col not in have:
+            con.execute(f"ALTER TABLE incidents ADD COLUMN {col} {ddl}")
+
+
 def ensure_seeded() -> None:
     with db() as con:
         con.executescript(SCHEMA)
+        _migrate(con)
         n = con.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
     if n == 0:
         seed()

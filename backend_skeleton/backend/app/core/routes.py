@@ -12,7 +12,7 @@ from app.agent.suspects import rank_suspects
 from app.core import logic
 from app.core.logic import SEVERITIES, TRANSITIONS, safety_check
 from app.core.rbac import ApiError, User, check, current_user
-from app.core.store import db, log, reset_db
+from app.core.store import db, log, now_iso, reset_db
 from app.agent.changes import FIXTURES
 from app.agent.indicator import load_config
 from app.agent import ai_reasoner, collect
@@ -57,7 +57,8 @@ def refuse(incident_id: str, who: User, status: int, code: str, message: str, de
 
 
 def public(inc: dict) -> dict:
-    for k in ("attributed_cause", "proposed_cause", "analysis", "facts", "closure", "blast_radius"):
+    for k in ("attributed_cause", "proposed_cause", "analysis", "facts", "closure", "blast_radius",
+              "closure_history", "verification"):
         if inc.get(k) and isinstance(inc[k], str):
             inc[k] = json.loads(inc[k])
     return inc
@@ -581,10 +582,12 @@ def execute_action(incident_id: str, body: ActionBody, user: User = Depends(curr
 
     check(user, "execute_action")
     if act["requires_approval"] and not act["approved"]:
-        who_blocks = act["guard"] in ("human_recency", "emergency_pattern", "selfheal_conflict")
-        refuse(incident_id, user, 409,
-               "RECENT_HUMAN_CHANGE" if who_blocks else "APPROVAL_REQUIRED",
-               act["reason"] if who_blocks else "This action requires approval that has not been granted",
+        # Three different 409s so the caller can tell which guard fired.
+        code = {"human_recency": "RECENT_HUMAN_CHANGE", "selfheal_conflict": "SELFHEAL_CONFLICT"}.get(
+            act["guard"], "APPROVAL_REQUIRED")
+        message = (act["reason"] if code != "APPROVAL_REQUIRED"
+                   else f"This action requires approval that has not been granted ({act['reason']})")
+        refuse(incident_id, user, 409, code, message,
                f"Incident left in {inc['status']}. Approval needed from role: platform_engineer. "
                "Propose it and wait; do not retry automatically.")
 
@@ -621,15 +624,20 @@ def verify(incident_id: str, body: VerificationBody, user: User = Depends(curren
     check(user, "verify_recovery")
     with db() as con:
         inc = get_incident(con, incident_id)
+        if inc["verified"] and inc["verification"]:
+            log(con, incident_id, "action_replayed", user, "verification repeated: original result returned")
+            return {**json.loads(inc["verification"]), "replayed": True}
         if inc["status"] != "VERIFYING":
             raise ApiError(409, "INVALID_TRANSITION", f"{incident_id} is {inc['status']}, not VERIFYING",
                            "Verify after an action has been executed.")
         rate = logic.recovery_error_rate(inc["scenario"], body.observed_error_rate)
         burn = rate / (1 - load_config()["objective"])
         if burn <= 1.0:
-            con.execute("UPDATE incidents SET verified=1 WHERE id=?", (incident_id,))
+            result = {"recovered": True, "error_rate": rate, "burn_rate": burn}
+            con.execute("UPDATE incidents SET verified=1, verification=? WHERE id=?",
+                        (json.dumps(result), incident_id))
             log(con, incident_id, "recovery_verified", user, f"error rate {rate:.3%}, burn {burn:.1f}x")
-            return {"recovered": True, "error_rate": rate, "burn_rate": burn}
+            return {**result, "replayed": False}
         fails = inc["failed_verifications"] + 1
         con.execute("UPDATE incidents SET failed_verifications=? WHERE id=?", (fails, incident_id))
         if fails >= 2:
@@ -659,7 +667,10 @@ def close(incident_id: str, body: ClosureBody, user: User = Depends(current_user
         move(con, inc, "RESOLVED")
         closure = {"recovery": body.recovery, "error_budget_consumed": inc["error_budget_consumed"],
                    "closed_by": user.name}
-        con.execute("UPDATE incidents SET closure=? WHERE id=?", (json.dumps(closure), incident_id))
+        closure["closed_at"] = now_iso()
+        history = json.loads(inc["closure_history"] or "[]") + [closure]   # never overwritten
+        con.execute("UPDATE incidents SET closure=?, closure_history=? WHERE id=?",
+                    (json.dumps(closure), json.dumps(history), incident_id))
         log(con, incident_id, "incident_resolved", user,
             f"{body.recovery}; budget consumed {inc['error_budget_consumed']:.2%}")
         cause = json.loads(inc["attributed_cause"]) if inc["attributed_cause"] else None
@@ -724,3 +735,21 @@ def collector_recover(user: User = Depends(current_user)):
         log(con, "COLLECTOR", "collector_recovered", user,
             f"replayed {out['replayed_late']}, ignored {out['duplicates_ignored']} duplicates")
         return out
+
+
+class ReopenBody(BaseModel):
+    reason: str = Field(min_length=1)
+
+
+@router.post("/incidents/{incident_id}/reopen")
+def reopen(incident_id: str, body: ReopenBody, user: User = Depends(current_user)):
+    """A recovery that never worked: back to ATTRIBUTING. The earlier closure stays in closure_history."""
+    check(user, "reopen_incident")
+    with db() as con:
+        inc = get_incident(con, incident_id)
+        move(con, inc, "ATTRIBUTING")       # only RESOLVED may go back; anything else is 409
+        con.execute("UPDATE incidents SET verified=0, failed_verifications=0, verification=NULL, "
+                    "attributed_cause=NULL WHERE id=?", (incident_id,))
+        log(con, incident_id, "incident_reopened", user,
+            f"{body.reason} (previous closure kept: {inc['closure']})")
+        return {"status": "ATTRIBUTING", "closure_history": json.loads(inc["closure_history"] or "[]")}
