@@ -24,12 +24,12 @@ def test_indicator_agrees_across_rows_and_metrics(s):
 
 
 def test_canary_and_shed_reported_alongside():
-    assert report("B")["canary_health"] == {"requests": 4080, "failed": 4080}
+    assert report("B")["canary_health"] == {"requests": 4242, "failed": 4242}
     assert report("C")["shed_rate"] == 0.3
 
 
 def test_window_comes_from_fixture():
-    assert window_info("A")["end"].endswith("02:05:00+06:00")
+    assert window_info("A")["end"].endswith("02:10:00+06:00")
 
 
 def test_manager_budget_and_stages(c):

@@ -181,7 +181,7 @@ def test_fx_rates_cache_is_never_blamed_by_name(c):
 def test_B_below_page_threshold_sev2_no_page(c):
     a = c.post("/incidents/INC-B/analysis", headers=AGENT).json()
     assert a["severity"] == "SEV-2" and not a["ladder"]["page"]
-    assert 6 < a["ladder"]["burn_rate"] < 8
+    assert 0.5 < a["ladder"]["burn_rate"] < 1.0   # corrected reading: 18 of 25,758 = 0.7x
 
 
 def test_C_mesh_rejects_are_not_failures(c):

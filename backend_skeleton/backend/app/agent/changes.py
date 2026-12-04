@@ -1,7 +1,13 @@
 import json
 from pathlib import Path
 
-FIXTURES = Path(__file__).resolve().parent.parent / "db" / "standin-fixtures" / "fixtures"
+import os
+
+_BASE = Path(__file__).resolve().parent.parent / "db" / "standin-fixtures" / "fixtures"
+# FIXTURE_SET picks the reading: "corrected" (errata, default for Part II checks) or "standin" (original).
+FIXTURE_SET = os.environ.get("FIXTURE_SET", "corrected")
+FIXTURES = _BASE / "corrected" if FIXTURE_SET == "corrected" else _BASE
+ADVANCED = _BASE / "advanced"
 
 
 def load_changes(scenario: str) -> list[dict]:

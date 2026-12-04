@@ -494,7 +494,8 @@ def create_plan(incident_id: str, body: PlanBody, user: User = Depends(current_u
                       "requires_approval": False, "blocked": False, "guard": "none",
                       "reason": "Restarting one crashed pod is idempotent and reversible", "approved": True}
         else:
-            rev = dict(con.execute("SELECT * FROM revisions WHERE commit_sha=?", (cause["change_event"],)).fetchone())
+            rev = dict(con.execute("SELECT * FROM revisions WHERE commit_sha=? AND object_name=? AND field=?",
+                                   (cause["change_event"], cause["object_name"], cause["field"])).fetchone())
             facts = json.loads(inc["facts"] or "{}")
             g = safety_check(rev, datetime.fromisoformat(inc["as_of"]), facts.get("selfheal_paths", []))
             action = {"action_id": action_id, "action": "roll_back",
@@ -607,6 +608,11 @@ def execute_action(incident_id: str, body: ActionBody, user: User = Depends(curr
                              key).fetchone()["value"]
         con.execute("UPDATE cluster SET value=? WHERE incident_id=? AND object_name=? AND field=?",
                     (after, *key))
+        if act["action"] != "restart_pod":   # the same commit may have changed more than one field
+            for sib in con.execute("SELECT * FROM revisions WHERE commit_sha=? AND object_name=? AND id!=?",
+                                   (rev["commit_sha"], rev["object_name"], rev["id"])).fetchall():
+                con.execute("UPDATE cluster SET value=? WHERE incident_id=? AND object_name=? AND field=?",
+                            (sib["previous_value"], incident_id, f"{sib['object_kind']}/{sib['object_name']}", sib["field"]))
         outcome = {"status": "executed", "action_id": body.action_id, "target": body.target,
                    "before": before, "after": after, "actor": user.name}
         con.execute("INSERT INTO actions VALUES(?,?,?)", (body.idempotency_key, incident_id, json.dumps(outcome)))

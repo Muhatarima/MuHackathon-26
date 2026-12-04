@@ -8,6 +8,7 @@ from datetime import datetime
 from app.agent.changes import FIXTURES
 from app.agent.indicator import load_config, load_rows, report, window_info
 from app.agent.ladder import evaluate
+from app.domain.acl import normalise_service
 from app.agent.suspects import rank_suspects
 
 HUMAN_RECENCY_MIN = 30
@@ -66,17 +67,19 @@ def safety_check(rev: dict, as_of: datetime, selfheal_paths: list) -> dict:
 
 
 def recovery_error_rate(scenario: str, override):
-    """Stand-in for 'scrape the platform again after the fix'."""
+    """Stand-in for 'scrape the platform again after the fix'. The fixture says what the platform
+    would see (post_remediation); the code never looks at the scenario letter."""
     if override is not None:
         return override
-    return 1.0 if scenario == "H" else 0.0008
+    return load_scenario(scenario).get("post_remediation", {}).get("error_rate", 0.0008)
 
 
 def _pick_evidence(data: dict, service: str) -> dict:
     metrics, logs, spans = data["metric_series"], data["log_lines"], data["trace_spans"]
 
     def metric_service(m):
-        return m["labels"].get("service") or m["labels"].get("pod") or m["labels"].get("deployment")
+        raw = m["labels"].get("service") or m["labels"].get("pod") or m["labels"].get("deployment")
+        return normalise_service(raw) if raw else raw
 
     matching = [m for m in metrics if metric_service(m) == service] or metrics
     best = next((m for m in matching if "overflow" in m["name"]), None) \
@@ -99,12 +102,17 @@ def _cause_from(suspects: list, data: dict):
     if not suspects or suspects[0]["score"] < 50:
         return None
     top = suspects[0]["change"]
+    siblings = [s["change"] for s in suspects[1:]
+                if s["change"]["commit_sha"] == top["commit_sha"] and s["change"]["object_name"] == top["object_name"]]
+    rest = [s for s in suspects[1:] if s["change"] not in siblings]
     return {
+        "also_changed": [{"field": c["field"], "previous_value": c["previous_value"],
+                          "current_value": c["current_value"]} for c in siblings],
         "object_kind": top["object_kind"], "object_name": top["object_name"],
         "field": top["field"], "previous_value": top["previous_value"],
         "current_value": top["current_value"], "change_event": top["commit_sha"],
         "ruled_out": [f"{s['change']['id']} {s['change']['object_kind']}/{s['change']['object_name']}: "
-                      f"{'; '.join(s['reasons'])}" for s in suspects[1:]]
+                      f"{'; '.join(s['reasons'])}" for s in rest]
         or ["no other change in the window"],
         "evidence": _pick_evidence(data, top["object_name"]),
         "reasons": suspects[0]["reasons"],
@@ -120,8 +128,10 @@ def apply_ai(res: dict, ai: dict, scenario: str) -> dict:
     if ai is None or ai["needs_manual_review"]:
         return res
     by_id = {a["change_id"]: a for a in ai["change_assessments"]}
+    commit_of = {s["change_id"]: s["change"]["commit_sha"] for s in res["suspects"]}
+    by_commit = {commit_of[k]: a for k, a in by_id.items() if k in commit_of}   # fields of one commit share a reading
     for s in res["suspects"]:
-        a = by_id.get(s["change_id"])
+        a = by_id.get(s["change_id"]) or by_commit.get(s["change"]["commit_sha"])
         if a:
             s["score"] += AI_SCORE[a["support"]]
             s["reasons"].append(f"AI reading ({a['support']}): {a['reasoning']}")
@@ -132,7 +142,8 @@ def apply_ai(res: dict, ai: dict, scenario: str) -> dict:
         res["proposed_cause"] = _cause_from(res["suspects"], load_scenario(scenario))
     cause = res["proposed_cause"]
     if cause is not None:
-        top_ai = by_id.get(res["suspects"][0]["change_id"]) if cause["object_kind"] != "Pod" else None
+        top = res["suspects"][0]
+        top_ai = (by_id.get(top["change_id"]) or by_commit.get(top["change"]["commit_sha"])) if cause["object_kind"] != "Pod" else None
         cause["ai_disagrees"] = bool(top_ai and top_ai["support"] == "contradicted")
         cause["evidence"]["ai_logs"] = [f["log_id"] for f in ai["log_findings"]
                                         if f["failure_mode"] not in ("other", "unclear")]

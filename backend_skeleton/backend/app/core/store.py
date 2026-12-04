@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS slo(service TEXT PRIMARY KEY, objective REAL, window_
   exclusions TEXT, page_burn_rate REAL, page_windows TEXT);
 CREATE TABLE IF NOT EXISTS revisions(id TEXT PRIMARY KEY, repository TEXT, path TEXT, object_kind TEXT,
   object_name TEXT, field TEXT, previous_value TEXT, current_value TEXT, commit_sha TEXT, author TEXT,
-  committed_at TEXT, message TEXT, is_emergency INTEGER);
+  committed_at TEXT, message TEXT, is_emergency INTEGER, merged_at TEXT, synced_at TEXT);
 CREATE TABLE IF NOT EXISTS incidents(id TEXT PRIMARY KEY, scenario TEXT, summary TEXT, status TEXT,
   severity TEXT, severity_reason TEXT, attributed_cause TEXT, proposed_cause TEXT, analysis TEXT,
   facts TEXT, blast_radius TEXT, error_budget_consumed REAL, as_of TEXT,
@@ -68,6 +68,10 @@ def reset_db() -> None:
 
 def _migrate(con) -> None:
     """Older core.db files lack the newer columns."""
+    rev_cols = {r["name"] for r in con.execute("PRAGMA table_info(revisions)")}
+    for col in ("merged_at", "synced_at"):
+        if col not in rev_cols:
+            con.execute(f"ALTER TABLE revisions ADD COLUMN {col} TEXT")
     have = {r["name"] for r in con.execute("PRAGMA table_info(incidents)")}
     for col, ddl in (("closure_history", "TEXT DEFAULT '[]'"), ("verification", "TEXT")):
         if col not in have:
@@ -109,10 +113,11 @@ def seed() -> None:
             incident_id = f"INC-{scenario}"
             for rev in data["config_revisions"]:
                 con.execute(
-                    "INSERT OR IGNORE INTO revisions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT OR IGNORE INTO revisions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (rev["id"], rev["repository"], rev["path"], rev["object_kind"], rev["object_name"],
                      rev["field"], rev["previous_value"], rev["current_value"], rev["commit_sha"],
-                     rev["author"], rev["committed_at"], rev["message"], int(rev["is_emergency"])))
+                     rev["author"], rev["committed_at"], rev["message"], int(rev["is_emergency"]),
+                     rev.get("merged_at"), rev.get("synced_at")))
                 con.execute("INSERT OR REPLACE INTO cluster VALUES(?,?,?,?)",
                             (incident_id, f"{rev['object_kind']}/{rev['object_name']}", rev["field"],
                              rev["current_value"]))
