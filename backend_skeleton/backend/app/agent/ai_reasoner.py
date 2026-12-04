@@ -97,22 +97,21 @@ def build_input(scenario: str) -> dict:
 
 def _call_model(payload: dict) -> dict:
     """The one network call. Tests replace this."""
-    if not settings.ANTHROPIC_API_KEY:
-        raise AIUnavailable("ANTHROPIC_API_KEY is not set")
-    from anthropic import Anthropic
+    if not settings.GEMINI_API_KEY:
+        raise AIUnavailable("GEMINI_API_KEY is not set")
+    from app.llm_gemini import generate_json
     try:
-        client = Anthropic(api_key=settings.ANTHROPIC_API_KEY, timeout=30.0, max_retries=1)
-        resp = client.messages.create(
-            model=settings.AI_MODEL, max_tokens=2000, system=SYSTEM,
-            tools=[TOOL], tool_choice={"type": "tool", "name": TOOL["name"]},
-            messages=[{"role": "user", "content": "Evidence:\n" + json.dumps(payload)}],
-        )
-    except Exception as exc:  # network, auth, rate limit, timeout
+        schema = TOOL.get("input_schema", {})
+        text = generate_json(
+            SYSTEM,
+            "Return ONE JSON object that matches this JSON schema and nothing else.\nSchema: "
+            + json.dumps(schema) + "\nEvidence:\n" + json.dumps(payload))
+        out = json.loads(text)
+    except Exception as exc:  # network, auth, rate limit, timeout, bad JSON
         raise AIUnavailable(f"{type(exc).__name__}: {exc}") from exc
-    block = next((b for b in resp.content if getattr(b, "type", "") == "tool_use"), None)
-    if block is None:
+    if not isinstance(out, dict):
         raise AIUnavailable("model returned no structured findings")
-    return dict(block.input)
+    return out
 
 
 def validate(raw: dict, payload: dict) -> dict:

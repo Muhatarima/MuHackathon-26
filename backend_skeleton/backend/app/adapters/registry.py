@@ -58,6 +58,6 @@ def build_reasoning(name: str, clock):
         return FaultReasoning()
     if name == "llm":
         if _LLM["breaker"] is None:   # one shared breaker per process, so an outage is remembered across runs
-            _LLM["breaker"] = ResilientReasoning(LLMReasoning(settings.ANTHROPIC_API_KEY, settings.AI_MODEL), RulesReasoning(), clock)
+            _LLM["breaker"] = ResilientReasoning(LLMReasoning(settings.GEMINI_API_KEY, settings.AI_MODEL), RulesReasoning(), clock)
         return _LLM["breaker"]
     raise KeyError(name)
