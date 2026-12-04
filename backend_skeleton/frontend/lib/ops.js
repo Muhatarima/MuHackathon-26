@@ -9,11 +9,15 @@ export const DEMO_USERS = [
   { id: "auto-agent", label: "Agent" },
 ];
 
+// Which API instance served the last request (from the X-Instance header set by the backend).
+export const served = { by: null };
+
 export async function ops(path, user, options = {}) {
   const res = await fetch(`${API_URL}${path}`, {
     ...options,
     headers: { "Content-Type": "application/json", "X-User": user, ...(options.headers || {}) },
   });
+  served.by = res.headers.get("X-Instance") || served.by;
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     const e = new Error(body.message || `Request failed: ${res.status}`);

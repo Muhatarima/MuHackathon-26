@@ -132,3 +132,54 @@ def test_unknown_reasoning_adapter_is_422_and_baseline_scenarios_still_work(c):
     assert c.post("/incidents/INC-A/agent/run", json={"reasoning": "nope"}, headers=SRE).status_code == 422
     r = c.post("/incidents/INC-A/agent/run", json={}, headers=SRE).json()
     assert r["attribution"]["verdict"] == "attributed" and r["attribution"]["object_name"] == "ledger-service"
+
+
+def test_health_ready_and_instance_header(c, monkeypatch):
+    assert c.get("/healthz").json()["status"] == "ok"
+    r = c.get("/readyz")
+    assert r.status_code == 200 and r.json()["checks"]["db"] == "ok" and "llm_breaker" in r.json()["checks"]
+    assert r.headers["x-instance"] == r.json()["instance"]
+    import app.main as m
+    from contextlib import contextmanager
+    @contextmanager
+    def broken():
+        raise RuntimeError("db is gone")
+        yield
+    monkeypatch.setattr(m, "db", broken)
+    assert c.get("/readyz").status_code == 503      # readiness reflects the DB, so the balancer stops routing here
+
+
+def test_two_processes_share_state_and_replay_is_applied_once(c):
+    """Same database, two 'instances' (two TestClients): the second sees the first one's action and replays it."""
+    c2 = TestClient(app)
+    c.post("/incidents/INC-E/analysis", headers=AGENT)
+    c.post("/incidents/INC-E/attribution/accept", headers=SRE)
+    p = c.post("/incidents/INC-E/plans", json={}, headers=AGENT).json()
+    a = p["actions"][0]
+    body = {"plan_id": p["plan_id"], "action_id": a["action_id"], "action": a["action"], "target": a["target"], "idempotency_key": "ha1"}
+    assert c.post("/incidents/INC-E/actions", headers=AGENT, json=body).json()["replayed"] is False
+    again = c2.post("/incidents/INC-E/actions", headers=AGENT, json=body)
+    assert again.status_code == 200 and again.json()["replayed"] is True
+    from app.core.store import db
+    with db() as con:
+        assert con.execute("SELECT COUNT(*) FROM outbox WHERE key='ha1'").fetchone()[0] == 1   # dispatched once
+    import app.worker as w
+    assert w.tick()["sent"] >= 1 and w.tick()["sent"] == 0
+
+
+def test_M_cause_removed_symptom_persists_one_held_step_then_escalate_not_loop(c):
+    c.post("/incidents/INC-M/analysis", headers=AGENT)
+    c.post("/incidents/INC-M/attribution/accept", headers=SRE)
+    p = c.post("/incidents/INC-M/plans", json={}, headers=AGENT).json()
+    act = p["actions"][0]
+    if p["incident_status"] == "AWAITING_APPROVAL":
+        c.post("/incidents/INC-M/approvals", headers=PLAT, json={"plan_id": p["plan_id"], "decision": "approve"})
+    body = {"plan_id": p["plan_id"], "action_id": act["action_id"], "action": act["action"], "target": act["target"], "idempotency_key": "m1"}
+    assert c.post("/incidents/INC-M/actions", headers=AGENT, json=body).status_code == 200
+    v = c.post("/incidents/INC-M/verification", headers=AGENT, json={}).json()
+    assert v["cause_removed"] is True and v["symptom_resolved"] is False and v["recovered"] is False
+    assert v["metastable"] is True and v["recommended_step"]["action"] == "shed_load" and v["recommended_step"]["repeat"] is False
+    assert c.get("/incidents/INC-M", headers=SRE).json()["status"] == "PLANNING"
+    assert c.post("/incidents/INC-M/closure", headers=SRE, json={}).status_code == 409        # no verified recovery
+    ev = events(c, "INC-M")
+    assert "cause_removed_recorded" in ev and "verification_failed" in ev and "recovery_verified" not in ev

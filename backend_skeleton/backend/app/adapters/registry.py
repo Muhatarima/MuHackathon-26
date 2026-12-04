@@ -43,11 +43,21 @@ def build_ports(scenario: str, cfg: dict | None = None) -> tuple[Ports, dict]:
     return ports, {"default_reasoning": fd.d.get("reasoning_default"), "fixture": fd}
 
 
+_LLM = {"breaker": None}
+
+
+def llm_breaker_state() -> str:
+    b = _LLM["breaker"]
+    return b.breaker.state if b else "closed (no LLM call made yet)" if config()["reasoning"] == "llm" else "n/a (reasoning=%s)" % config()["reasoning"]
+
+
 def build_reasoning(name: str, clock):
     if name == "rules":
         return RulesReasoning()
     if name == "fault":
         return FaultReasoning()
     if name == "llm":
-        return ResilientReasoning(LLMReasoning(settings.ANTHROPIC_API_KEY, settings.AI_MODEL), RulesReasoning(), clock)
+        if _LLM["breaker"] is None:   # one shared breaker per process, so an outage is remembered across runs
+            _LLM["breaker"] = ResilientReasoning(LLMReasoning(settings.ANTHROPIC_API_KEY, settings.AI_MODEL), RulesReasoning(), clock)
+        return _LLM["breaker"]
     raise KeyError(name)

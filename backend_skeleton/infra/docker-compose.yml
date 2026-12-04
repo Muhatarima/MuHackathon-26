@@ -1,0 +1,27 @@
+# Two API instances behind HAProxy, one separate worker (outbox drainer), one shared volume (SQLite WAL).
+# Start:   docker compose -f infra/docker-compose.yml up --build
+# Kill one instance mid-incident:   docker compose -f infra/docker-compose.yml stop api1
+# The UI keeps working through http://localhost:8080 ; the replayed action is applied exactly once
+# (idempotency keys and the outbox live in the shared database).
+x-api: &api
+  build: ../backend
+  volumes: ["data:/data"]
+  environment:
+    DB_PATH: /data/core.db
+    FRONTEND_URL: http://localhost:3000
+    # ANTHROPIC_API_KEY is read from the host environment; never put it in this file
+    ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+services:
+  api1: {<<: *api, environment: {DB_PATH: /data/core.db, INSTANCE_ID: api-1, FRONTEND_URL: "http://localhost:3000", ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"}}
+  api2: {<<: *api, environment: {DB_PATH: /data/core.db, INSTANCE_ID: api-2, FRONTEND_URL: "http://localhost:3000", ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"}}
+  worker:
+    <<: *api
+    command: ["python", "-m", "app.worker"]
+    depends_on: [api1]
+  lb:
+    image: haproxy:2.9-alpine
+    volumes: ["./haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+    ports: ["8080:8080"]
+    depends_on: [api1, api2]
+volumes:
+  data: {}

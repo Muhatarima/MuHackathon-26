@@ -665,6 +665,10 @@ def verify(incident_id: str, body: VerificationBody, user: User = Depends(curren
         if inc["status"] != "VERIFYING":
             raise ApiError(409, "INVALID_TRANSITION", f"{incident_id} is {inc['status']}, not VERIFYING",
                            "Verify after an action has been executed.")
+        from app.adapters import fixture as _fx
+        post = _fx.load(inc["scenario"]).get("post_remediation") or {}
+        if post.get("samples") and body.observed_error_rate is None:
+            return _verify_with_hold(con, inc, user, post["samples"], incident_id)
         rate = logic.recovery_error_rate(inc["scenario"], body.observed_error_rate)
         burn = rate / (1 - load_config()["objective"])
         if burn <= 1.0:
@@ -682,6 +686,31 @@ def verify(incident_id: str, body: VerificationBody, user: User = Depends(curren
             move(con, inc, "PLANNING")
             log(con, incident_id, "verification_failed", user, f"rate {rate:.3%}, burn {burn:.1f}x; replanning")
         return {"recovered": False, "error_rate": rate, "burn_rate": burn, "status": inc["status"]}
+
+
+def _verify_with_hold(con, inc, user, samples, incident_id):
+    """R12: 'cause removed' and 'symptom resolved' are recorded separately, with a hold period.
+    A metastable retry storm gets one held load-shedding step, never a loop."""
+    from app.domain.verify import verify_recovery
+    v = verify_recovery(samples, load_config()["objective"], cause_removed=True)
+    log(con, incident_id, "cause_removed_recorded", user, "the change was rolled back (cause removed); symptom is checked separately")
+    if v["symptom_resolved"]:
+        con.execute("UPDATE incidents SET verified=1, verification=? WHERE id=?",
+                    (json.dumps({"recovered": True, **v}), incident_id))
+        log(con, incident_id, "recovery_verified", user, f"symptom resolved: burn {v['burn_rates_in_hold']} over the {v['hold_minutes']}-minute hold")
+        return {"recovered": True, **v, "replayed": False}
+    fails = inc["failed_verifications"] + 1
+    con.execute("UPDATE incidents SET failed_verifications=? WHERE id=?", (fails, incident_id))
+    step = v.get("recommended_step")
+    log(con, incident_id, "verification_failed", user,
+        f"cause removed, symptom persists (burn {v['burn_rates_in_hold']}); "
+        + (f"metastable retry storm: propose ONE held {step['action']} step for {step['hold_minutes']} min, no repeat" if v["metastable"] else "keep watching"))
+    if fails >= 2:
+        move(con, inc, "ESCALATED")
+        log(con, incident_id, "incident_escalated", user, "symptom still present after the held step; a human takes over")
+    else:
+        move(con, inc, "PLANNING")
+    return {"recovered": False, **v, "status": inc["status"]}
 
 
 class ClosureBody(BaseModel):

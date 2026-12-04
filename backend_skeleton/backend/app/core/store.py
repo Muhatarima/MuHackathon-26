@@ -45,8 +45,10 @@ CREATE TABLE IF NOT EXISTS ai_corrections(id INTEGER PRIMARY KEY AUTOINCREMENT, 
 
 @contextmanager
 def db():
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=10)
     con.row_factory = sqlite3.Row
+    con.execute("PRAGMA busy_timeout=10000")
+    con.execute("PRAGMA journal_mode=WAL")   # two API instances and the worker share this file
     try:
         yield con
         con.commit()

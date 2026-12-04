@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { DEMO_USERS, fmtTime, ops, pct, post } from "@/lib/ops";
+import { DEMO_USERS, fmtTime, ops, pct, post, served } from "@/lib/ops";
 
 const SEV = { "SEV-1": "bg-red-600", "SEV-2": "bg-orange-500", "SEV-3": "bg-yellow-500", UNATTRIBUTED: "bg-gray-500" };
 
@@ -150,6 +150,7 @@ export default function Incidents() {
           {agent.kill_switch
             ? <Btn busy={busy} onClick={() => kill(false)}>Release kill switch</Btn>
             : <button disabled={busy} onClick={() => kill(true)} className="border border-red-600 text-red-700 px-3 py-1 rounded">Kill switch</button>}
+          <span>Served by: <b>{served.by || "n/a"}</b></span>
           <span className="opacity-60">Reasoning: {agent.adapters.reasoning}. Remediation: {agent.adapters.remediation} (nothing real is touched).</span>
         </section>
       )}
