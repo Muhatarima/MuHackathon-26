@@ -21,15 +21,20 @@ export default function Incidents() {
   const [budget, setBudget] = useState(null);
   const [ai, setAi] = useState(null);
   const [collector, setCollector] = useState(null);
+  const [agent, setAgent] = useState(null);
+  const [traj, setTraj] = useState(null);
+  const [stepNo, setStepNo] = useState(0);
+  const [edit, setEdit] = useState({ note: "", reason: "" });
   const [fix, setFix] = useState({ target: "narrative", corrected: "", reason: "" });
 
   const loadList = useCallback(async () => setList(await ops("/incidents", user)), [user]);
   const loadOne = useCallback(async () => setInc(await ops(`/incidents/${sel}`, user)), [user, sel]);
   const loadExtras = useCallback(async () => {
-    const [b, a, c] = await Promise.all([
+    const [b, a, c, ag, tr] = await Promise.all([
       ops("/budget", user), ops(`/incidents/${sel}/ai-analysis`, user), ops("/collector/status", user),
+      ops("/agent/status", user), ops(`/incidents/${sel}/trajectory`, user),
     ]);
-    setBudget(b); setAi(a); setCollector(c);
+    setBudget(b); setAi(a); setCollector(c); setAgent(ag); setTraj(tr);
   }, [user, sel]);
   const refresh = useCallback(async () => {
     try { await Promise.all([loadList(), loadOne(), loadExtras()]); } catch (e) { setErr(e); }
@@ -38,8 +43,11 @@ export default function Incidents() {
   useEffect(() => {
     let live = true;
     Promise.all([ops("/incidents", user), ops(`/incidents/${sel}`, user), ops("/budget", user),
-      ops(`/incidents/${sel}/ai-analysis`, user), ops("/collector/status", user)])
-      .then(([l, i, b, a, c]) => { if (live) { setList(l); setInc(i); setBudget(b); setAi(a); setCollector(c); } })
+      ops(`/incidents/${sel}/ai-analysis`, user), ops("/collector/status", user),
+      ops("/agent/status", user), ops(`/incidents/${sel}/trajectory`, user)])
+      .then(([l, i, b, a, c, ag, tr]) => {
+        if (live) { setList(l); setInc(i); setBudget(b); setAi(a); setCollector(c); setAgent(ag); setTraj(tr); setStepNo(0); }
+      })
       .catch((e) => { if (live) setErr(e); });
     return () => { live = false; };
   }, [user, sel]);
@@ -83,6 +91,15 @@ export default function Incidents() {
     const reason = window.prompt("Why is this being reopened?") || "";
     if (reason) await post(`${base}/reopen`, user, { reason });
   });
+  const setLevel = (level) => run(() => post("/agent/autonomy", user, { level, reason: "set from the dashboard" }));
+  const kill = (engaged) => run(() => post("/agent/kill-switch", user, { engaged, reason: engaged ? "operator pressed the kill switch" : "operator released it" }));
+  const runAgent = (reasoning) => run(() => post(`${base}/agent/run`, user, reasoning ? { reasoning } : {}));
+  const takeover = () => run(() => post(`${base}/agent/takeover`, user, { reason: "operator is driving" }));
+  const release = () => run(() => post(`${base}/agent/release`, user, { reason: "handing back to the agent" }));
+  const savePlanEdit = () => run(async () => {
+    await post(`${base}/plans/${plan.id}/edit`, user, { note: edit.note, reason: edit.reason });
+    setEdit({ note: "", reason: "" });
+  });
   const runAi = () => run(() => post(`${base}/ai-analysis`, user));
   const correct = () => run(async () => {
     await post(`${base}/ai-corrections`, user, fix);
@@ -121,6 +138,21 @@ export default function Incidents() {
         <button className="underline" onClick={outage}>Inject 90s outage</button>
         <button className="underline" onClick={recover}>Recover</button>
       </div>
+
+      {agent && (
+        <section className={`border p-3 rounded text-sm flex flex-wrap gap-3 items-center ${agent.kill_switch ? "border-red-600 bg-red-50" : ""}`}>
+          <b>Agent autonomy</b>
+          <select className="border p-1" value={agent.level} onChange={(e) => setLevel(e.target.value)}
+            disabled={!["sre-demo", "platform-demo"].includes(user)}>
+            {Object.entries(agent.levels).map(([k, v]) => <option key={k} value={k}>{k}: {v}</option>)}
+          </select>
+          <span>Effective now: <b>{agent.effective_level}</b></span>
+          {agent.kill_switch
+            ? <Btn busy={busy} onClick={() => kill(false)}>Release kill switch</Btn>
+            : <button disabled={busy} onClick={() => kill(true)} className="border border-red-600 text-red-700 px-3 py-1 rounded">Kill switch</button>}
+          <span className="opacity-60">Reasoning: {agent.adapters.reasoning}. Remediation: {agent.adapters.remediation} (nothing real is touched).</span>
+        </section>
+      )}
 
       {budget && (
         <section className="border p-3 rounded text-sm space-y-1">
@@ -163,7 +195,7 @@ export default function Incidents() {
             {inc.indicator && (
               <div className="text-xs border p-2 rounded space-y-0.5">
                 <div>Counted {inc.indicator.counted} requests, {inc.indicator.failed} failed, over {inc.indicator.window?.seconds}s at {inc.indicator.window?.rate_per_second} req/s. Removed: {Object.entries(inc.indicator.removed || {}).map(([k, v]) => `${k} ${v}`).join(", ")}.</div>
-                <div>Cross-check from metric series: {pct(inc.indicator.from_metrics.error_rate)} ({inc.indicator.from_metrics.burn_rate}x), {inc.indicator.paths_agree ? "agrees with request rows" : "DISAGREES with request rows"}.</div>
+                <div>From metric series: {pct(inc.indicator.from_metrics.error_rate)} ({inc.indicator.from_metrics.burn_rate}x), {inc.indicator.paths_agree === null ? "metrics only (this fixture has no request rows)" : inc.indicator.paths_agree ? "agrees with request rows" : "DISAGREES with request rows"}.</div>
                 <div>Canary: {inc.indicator.canary_health.failed}/{inc.indicator.canary_health.requests} failed. Mesh shed rate: {pct(inc.indicator.shed_rate)}.</div>
                 <div>Long window assumption: <b>{inc.ladder_assumption}</b> (the fixture is 5 minutes; the failure is assumed to have lasted the whole long window).</div>
               </div>
@@ -211,6 +243,80 @@ export default function Incidents() {
               </ul>
             </section>
           )}
+
+          {inc.analysis?.agent?.injections?.length > 0 && (
+            <div className="border-2 border-red-600 bg-red-50 text-red-900 p-3 rounded text-sm">
+              <b>Prompt injection flagged.</b> Instructions were found inside untrusted text and were treated as data, not followed:
+              {" "}{[...new Set(inc.analysis.agent.injections.map((i) => `${i.id} (${i.field})`))].join(", ")}.
+            </div>
+          )}
+          {inc.analysis?.agent?.status === "escalated" && (
+            <div className="border-2 border-orange-600 bg-orange-50 text-orange-900 p-3 rounded text-sm">
+              <b>Agent stopped by the {inc.analysis.agent.escalation?.guard} guardrail and escalated:</b> {inc.analysis.agent.escalation?.reason}.
+              The trajectory is kept below.
+            </div>
+          )}
+
+          {inc.analysis?.attribution && (() => {
+            const at = inc.analysis.attribution;
+            return (
+              <section className="space-y-2 text-sm">
+                <h2 className="font-bold">Findings: {at.verdict.replaceAll("_", " ")} <span className="font-normal opacity-70">({at.confidence} evidence)</span></h2>
+                <p>{at.verdict_reason}</p>
+                {at.discriminator && <p className="border-l-4 pl-2">Discriminator: {at.discriminator}</p>}
+                {at.upstream_dependency && <p>Upstream dependency (outside the mesh): <b>{at.upstream_dependency}</b></p>}
+                {at.alert_group && <p>{at.alert_group.collapsed_alerts} alerts collapsed into one incident; root: <b>{at.alert_group.root}</b></p>}
+                {at.slis?.latency?.length > 0 && (
+                  <ul className="list-disc pl-5">{at.slis.latency.map((l) => (
+                    <li key={l.route}>{l.route}: {pct(l.sli)} under 500ms {l.firing ? <b className="text-red-700">(latency SLI firing)</b> : "(ok)"}</li>))}
+                    <li>Availability burn {at.slis.availability.burn_rate.toFixed(1)}x</li></ul>
+                )}
+                {at.candidates?.length > 0 && (
+                  <table className="text-xs border w-full"><thead><tr className="text-left"><th>Candidate</th><th>Role</th><th>Explains</th><th>Why</th></tr></thead>
+                    <tbody>{at.candidates.map((c) => (
+                      <tr key={c.change_id} className="border-t align-top">
+                        <td>{c.object_kind}/{c.object_name} {c.field}<br /><span className="opacity-60">{c.source} · {c.author} · {fmtTime(c.committed_at)} · merged {fmtTime(c.merged_at)} · synced {fmtTime(c.synced_at)}</span></td>
+                        <td><b>{c.role}</b></td><td>{(c.explains_share * 100).toFixed(0)}%</td>
+                        <td>{(c.reasons || []).join("; ")}</td></tr>))}</tbody></table>
+                )}
+                <div><b>Sources searched:</b> {at.sources_searched.map((s) => `${s.source} (${s.count}${s.note ? `, ${s.note}` : ""})`).join("; ")}</div>
+                {at.missing_evidence?.length > 0 && (
+                  <div className="text-orange-800"><b>Evidence unavailable:</b>
+                    <ul className="list-disc pl-5">{at.missing_evidence.map((m, n) => <li key={n}>{m.source}: {m.kind} {m.detail && `(${m.detail})`}</li>)}</ul></div>
+                )}
+              </section>
+            );
+          })()}
+
+          <section className="space-y-2 text-sm">
+            <h2 className="font-bold">Agent trajectory</h2>
+            <div className="flex gap-2 flex-wrap">
+              <Btn busy={busy} onClick={() => runAgent()}>Run agent</Btn>
+              {inc.analysis?.agent?.reasoning !== "fault" && <Btn busy={busy} onClick={() => runAgent("fault")}>Run with faulty model (demo)</Btn>}
+              {["sre-demo", "platform-demo"].includes(user) && <><Btn busy={busy} onClick={takeover}>Take over</Btn><Btn busy={busy} onClick={release}>Release</Btn></>}
+            </div>
+            {traj?.steps?.length > 0 ? (
+              <div className="border rounded p-2 space-y-1">
+                <div className="flex items-center gap-2">
+                  <input type="range" min="0" max={traj.steps.length - 1} value={Math.min(stepNo, traj.steps.length - 1)} onChange={(e) => setStepNo(+e.target.value)} />
+                  <span>Run {traj.run_id}, step {Math.min(stepNo, traj.steps.length - 1) + 1} of {traj.steps.length}</span>
+                </div>
+                {(() => {
+                  const st = traj.steps[Math.min(stepNo, traj.steps.length - 1)];
+                  return (
+                    <div>
+                      <div><b>{st.tool || "stop"}</b> <span className="opacity-60">{st.duration_ms ?? 0} ms, {st.tokens ?? 0} tokens, input {st.input_digest}</span></div>
+                      {st.summary && <div>Reasoning: {st.summary}</div>}
+                      {st.args && <pre className="text-xs overflow-auto max-h-32 border p-1">{JSON.stringify(st.args, null, 1)}</pre>}
+                      {st.result_summary && <div>Result: {st.result_summary}</div>}
+                      <ul>{(st.guardrails || []).map((g, n) => (
+                        <li key={n} className={g.decision === "allowed" ? "text-green-700" : "text-red-700"}>{g.name}: {g.decision}. {g.detail}</li>))}</ul>
+                    </div>
+                  );
+                })()}
+              </div>
+            ) : <p className="opacity-70">No agent run recorded yet.</p>}
+          </section>
 
           <section className="space-y-2">
             <h2 className="font-bold">AI reading of the evidence</h2>
@@ -266,7 +372,15 @@ export default function Incidents() {
                 {(act.requires_approval || act.blocked) && (
                   <div className="text-orange-700">Warning: {act.reason}</div>
                 )}
-                <div>Approval state: {plan.approval_state}</div>
+                <div>Approval state: {plan.approval_state}. Executed against the <b>simulated</b> cluster only.</div>
+                {act.note && <div>Edited note: {act.note}</div>}
+                {["sre-demo", "platform-demo"].includes(user) && ["AWAITING_APPROVAL", "PLANNING", "EXECUTING"].includes(inc.status) && (
+                  <div className="flex gap-2 flex-wrap pt-1">
+                    <input className="border p-1 flex-1" placeholder="edit the plan: note" value={edit.note} onChange={(e) => setEdit({ ...edit, note: e.target.value })} />
+                    <input className="border p-1" placeholder="reason" value={edit.reason} onChange={(e) => setEdit({ ...edit, reason: e.target.value })} />
+                    <Btn busy={busy || !edit.note || !edit.reason} onClick={savePlanEdit}>Save edit (recorded)</Btn>
+                  </div>
+                )}
               </div>
             ) : <p className="text-sm opacity-70">No plan yet.</p>}
             <div className="flex gap-2">
