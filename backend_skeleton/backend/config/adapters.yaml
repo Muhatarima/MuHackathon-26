@@ -1,0 +1,7 @@
+# One adapter per port. Change a line (or set ADAPTER_<PORT>=...) and restart; no code changes.
+metrics: fixture        # fixture | live (Prometheus)
+logs: fixture           # fixture | live (Loki)
+traces: fixture         # fixture | live (Tempo)
+changes: fixture
+remediation: simulated  # simulated (a Git PR adapter is Phase 8, not built)
+reasoning: rules        # rules | llm (Anthropic, falls back to rules behind a breaker) | fault (scripted faults)

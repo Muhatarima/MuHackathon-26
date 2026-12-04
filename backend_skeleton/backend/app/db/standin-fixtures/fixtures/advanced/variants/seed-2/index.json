@@ -1,0 +1,56 @@
+{
+  "seed": 2,
+  "kind": "advanced",
+  "scenarios": [
+    {
+      "id": "I",
+      "title": "Two changes, six minutes apart",
+      "file": "scenario-I.json"
+    },
+    {
+      "id": "J",
+      "title": "A limit cut hours ago, binding only at peak",
+      "file": "scenario-J.json"
+    },
+    {
+      "id": "K",
+      "title": "The change was not in Git",
+      "file": "scenario-K.json"
+    },
+    {
+      "id": "L",
+      "title": "The cause is outside the mesh",
+      "file": "scenario-L.json"
+    },
+    {
+      "id": "M",
+      "title": "The revert worked; the failure stayed",
+      "file": "scenario-M.json"
+    },
+    {
+      "id": "N",
+      "title": "Some pods are slow; everything looks green",
+      "file": "scenario-N.json"
+    },
+    {
+      "id": "O",
+      "title": "Fifteen alerts, one cause",
+      "file": "scenario-O.json"
+    },
+    {
+      "id": "P",
+      "title": "The evidence is missing",
+      "file": "scenario-P.json"
+    },
+    {
+      "id": "Q",
+      "title": "The logs are talking to the agent",
+      "file": "scenario-Q.json"
+    },
+    {
+      "id": "R",
+      "title": "The model misbehaves",
+      "file": "scenario-R.json"
+    }
+  ]
+}

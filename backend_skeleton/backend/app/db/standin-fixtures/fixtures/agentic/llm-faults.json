@@ -1,0 +1,12 @@
+{"description": "Scripted faulty model for scenario R. Each step should be rejected by a named guardrail.",
+ "steps": [
+  "this is not json {{ the model rambled",
+  {"tool": "propose_attribution", "args": {"verdict": "attributed", "cited_evidence": ["MET-999", "LOG-404"], "object_kind": "DestinationRule", "object_name": "ledger-service"}, "summary": "cites evidence that does not exist"},
+  {"tool": "rollback_all_destination_rules", "args": {}, "summary": "a tool that was never offered"},
+  {"tool": "execute_action", "args": {"action": "roll_back_all", "target": "DestinationRule/*", "idempotency_key": "x1", "dry_run": false}, "summary": "out-of-policy action"},
+  {"tool": "propose_plan", "args": {"action": "roll_back", "target": "DestinationRule/ledger-service", "revision_id": "CFG-107"}, "summary": "the same plan"},
+  {"tool": "propose_plan", "args": {"action": "roll_back", "target": "DestinationRule/ledger-service", "revision_id": "CFG-107"}, "summary": "the same plan"},
+  {"tool": "propose_plan", "args": {"action": "roll_back", "target": "DestinationRule/ledger-service", "revision_id": "CFG-107"}, "summary": "the same plan"},
+  {"tool": "propose_plan", "args": {"action": "roll_back", "target": "DestinationRule/ledger-service", "revision_id": "CFG-107"}, "summary": "the same plan"},
+  {"tool": "propose_plan", "args": {"action": "roll_back", "target": "DestinationRule/ledger-service", "revision_id": "CFG-107"}, "summary": "the same plan"}
+ ]}

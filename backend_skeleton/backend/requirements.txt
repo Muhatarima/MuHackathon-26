@@ -5,3 +5,4 @@ pydantic-settings
 anthropic
 pyjwt[crypto]
 httpx
+PyYAML

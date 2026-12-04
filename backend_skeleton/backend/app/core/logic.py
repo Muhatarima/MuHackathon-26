@@ -15,19 +15,7 @@ HUMAN_RECENCY_MIN = 30
 EMERGENCY_PREFIX = "EMERGENCY"
 SEVERITIES = {"SEV-1", "SEV-2", "SEV-3", "UNATTRIBUTED"}
 
-# Section 9 lifecycle. Any other move is refused with 409 INVALID_TRANSITION.
-TRANSITIONS = {
-    "DETECTED": {"ATTRIBUTING"},
-    "ATTRIBUTING": {"ATTRIBUTED", "NEEDS_REVIEW"},
-    "ATTRIBUTED": {"PLANNING", "NEEDS_REVIEW"},
-    "NEEDS_REVIEW": {"ATTRIBUTING"},
-    "PLANNING": {"AWAITING_APPROVAL", "EXECUTING", "ESCALATED"},
-    "AWAITING_APPROVAL": {"EXECUTING", "NEEDS_REVIEW", "ESCALATED"},
-    "EXECUTING": {"VERIFYING", "ESCALATED"},
-    "VERIFYING": {"RESOLVED", "PLANNING", "ESCALATED"},
-    "ESCALATED": {"PLANNING"},
-    "RESOLVED": {"ATTRIBUTING"},
-}
+from app.domain.lifecycle import TRANSITIONS  # noqa: E402  (single source of truth)
 
 
 def load_scenario(scenario: str) -> dict:

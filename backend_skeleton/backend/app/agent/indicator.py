@@ -6,11 +6,6 @@ from app.agent.changes import FIXTURES
 
 CONFIG_PATH = Path(__file__).resolve().parent / "slo_config.json"
 
-RULES = {
-    "canary": lambda r: r["is_canary"],
-    "mesh_rejected": lambda r: r["mesh_rejected"],
-    "retry": lambda r: r["attempt_number"] > 1,
-}
 
 
 def load_config() -> dict:
@@ -26,25 +21,7 @@ def load_rows(scenario: str) -> list[dict]:
     return [dict(zip(cols, row)) for row in data["request_observations"]["rows"]]
 
 
-def indicator(rows, enabled, objective):
-    removed = {name: 0 for name in enabled}
-    counted = failed = 0
-    for r in rows:
-        hit = next((n for n in enabled if RULES[n](r)), None)
-        if hit:
-            removed[hit] += 1
-            continue
-        counted += 1
-        if r["outcome"] == "error":
-            failed += 1
-    rate = failed / counted if counted else 0.0
-    return {
-        "counted": counted,
-        "failed": failed,
-        "error_rate": rate,
-        "burn_rate": rate / (1 - objective),
-        "removed": removed,
-    }
+from app.domain.slo import indicator  # noqa: E402  (pure arithmetic lives in the domain)
 
 
 def load_fixture(scenario: str) -> dict:
