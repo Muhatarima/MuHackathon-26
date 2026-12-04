@@ -35,4 +35,4 @@ class Incident(Base):
     severity = Column(String, nullable=True)
     status = Column(String, nullable=False, default="DETECTED")
     attributed_cause = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=datetime.utcnow0)
