@@ -4,21 +4,21 @@ from app.agent.notify import notify_owner
 from app.agent.suspects import rank_suspects
 from app.auth import get_current_user
 
-router = APIRouter(prefix="/agent", tags=["agent"])
+router = APIRouter(prefix="/incidents", tags=["incidents"])
 
 SCENARIOS = set("ABCDEFGH")
 
 
-def _check(scenario: str) -> str:
-    scenario = scenario.upper()
-    if scenario not in SCENARIOS:
-        raise HTTPException(status_code=404, detail="Unknown scenario")
-    return scenario
+def _scenario(incident_id: str) -> str:
+    letter = incident_id.upper().removeprefix("INC-")
+    if letter not in SCENARIOS:
+        raise HTTPException(status_code=404, detail="Unknown incident")
+    return letter
 
 
-@router.get("/{scenario}/suspects")
-def get_suspects(scenario: str, user=Depends(get_current_user)):
-    scenario = _check(scenario)
+@router.get("/{incident_id}/suspects")
+def get_suspects(incident_id: str, user=Depends(get_current_user)):
+    scenario = _scenario(incident_id)
     return [
         {
             "change_id": s["change"]["id"],
@@ -31,9 +31,9 @@ def get_suspects(scenario: str, user=Depends(get_current_user)):
     ]
 
 
-@router.post("/{scenario}/notify")
-def notify(scenario: str, send: bool = False, user=Depends(get_current_user)):
-    scenario = _check(scenario)
+@router.post("/{incident_id}/notifications")
+def notify(incident_id: str, send: bool = False, user=Depends(get_current_user)):
+    scenario = _scenario(incident_id)
     record = notify_owner(scenario, send=send)
     if record is None:
         return {"notified": False, "reason": "no strong suspect or unknown owner"}

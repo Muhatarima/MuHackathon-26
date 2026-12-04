@@ -2,14 +2,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.config import settings
 from app.database import Base, engine
-from app.models.models import Item
-from app.schemas.schemas import ItemCreate, ItemUpdate, ItemOut
-from app.crud import make_crud_router
-from app.routers import ai
+from app.models import models  # noqa: F401  (registers the tables)
+from app.routers import ai, agent
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="Hackathon API")
+app = FastAPI(title="CHA-BAGAN OPS AI")
 
 app.add_middleware(
     CORSMiddleware,
@@ -19,12 +17,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
-# Example: Item er jonno auto CRUD. Hackathon e eta replace/delete korbe.
-app.include_router(make_crud_router(Item, ItemCreate, ItemUpdate, ItemOut, "/items"))
 
-# AI route
 app.include_router(ai.router)
+app.include_router(agent.router)
