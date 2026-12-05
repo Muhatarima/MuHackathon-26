@@ -22,7 +22,7 @@ app = FastAPI(title="CHA-BAGAN OPS AI")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.FRONTEND_URL],
-    allow_origin_regex=r"https://.*\.vercel\.app",
+    allow_origin_regex=r"https://cha-bagan-ops-frontend(-[a-z0-9-]+-haab4)?\.vercel\.app",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
