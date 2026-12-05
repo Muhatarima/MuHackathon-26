@@ -45,6 +45,7 @@ export default function Home() {
   const [inc, setInc] = useState(null);
   const [ind, setInd] = useState(null);
   const [sus, setSus] = useState([]);
+  const [ai, setAi] = useState(null);
   const [note, setNote] = useState(null);
   const [busy, setBusy] = useState(false);
   const rn = ROLE_NAME[role];
@@ -59,6 +60,8 @@ export default function Home() {
     setInd(i.ok ? (i.data.indicator || i.data) : null);
     const s = await api("/incidents/" + sel + "/suspects", { user: role });
     setSus(s.ok && Array.isArray(s.data) ? s.data : []);
+    const a = await api("/incidents/" + sel + "/ai-analysis", { user: role });
+    setAi(a.ok ? a.data : null);
   }, [role, sel]);
 
   useEffect(() => { load(); }, [load]);
@@ -187,6 +190,18 @@ export default function Home() {
                   </ul>
                 )}
               </Card>
+
+              {ai?.findings?.narrative && (
+                <Card title="AI analysis">
+                  <p className="text-sm break-words">{ai.findings.narrative}</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {(ai.findings.change_assessments || []).map((a) => (
+                      <Badge key={a.change_id} cls="bg-teal-100 text-teal-800">{a.change_id}: {a.support}</Badge>
+                    ))}
+                  </div>
+                  <p className="text-xs text-gray-500 mt-2">{ai.model}</p>
+                </Card>
+              )}
 
               {plan && action && (
                 <Card title={"Plan " + plan.id}>
