@@ -2,10 +2,32 @@
 
 An incident commander for a fictional fintech, Kolapata Pay. It measures the SLO burn, finds the config change that caused it, decides whether a rollback is safe, acts only when it is, verifies the recovery, and leaves closing to a human. All data is synthetic; config changes are simulated and no real cluster is touched.
 
+## Live demo
+
+| | URL |
+|---|---|
+| **App (frontend)** | https://cha-bagan-ops-frontend.vercel.app |
+| **API (backend)** | https://cha-bagan-ops-backend.onrender.com |
+| API health | https://cha-bagan-ops-backend.onrender.com/healthz |
+| API docs (Swagger) | https://cha-bagan-ops-backend.onrender.com/docs |
+
+- Frontend: Next.js on Vercel. Backend: FastAPI in Docker on Render (free plan, Singapore).
+- **The first request can take 30-60 seconds**: the free Render instance sleeps when idle. If the page says "Cannot reach the backend", wait a minute and refresh.
+- Both deploy from `main` of https://github.com/Muhatarima/MuHackathon-26 (Render auto-deploys on push; Vercel may need a manual redeploy).
+- No login. Pick a demo role in the **Acting as** dropdown (see Roles). Use **Reset demo** (platform engineer) to put every incident back at the start.
+
+### Try it in two minutes
+
+1. Open the app. It lands on incident **INC-A** (connection pool collapsed).
+2. Acting as **SRE**: **Run analysis**. You get the burn rate, severity, ranked suspects and the AI narrative. The cause is `DestinationRule/ledger-service maxConnections 200 -> 20`, with `fx-rates-cache` ruled out.
+3. **Accept cause**, then **Create plan**. Someone changed it minutes ago, so the plan says it needs approval. Switch to **Platform engineer** and **Approve** (an SRE gets a refusal, by design).
+4. **Execute**, **Verify**, then switch back to **SRE** and **Close incident**.
+5. Select **INC-G**, run analysis, accept, plan: the platform **escalates instead of acting**, because a GitOps controller would revert the fix.
+
 ## Architecture
 
 ```
-Browser (Next.js /incidents)  --X-User header-->  FastAPI
+Browser (Next.js /v2)  --X-User header-->  FastAPI
    role check (rbac.py)  ->  routes (validation, lifecycle)  ->  logic + agent modules
                                                    |                  |
                                               SQLite core.db     fixtures A-H (JSON)
@@ -15,7 +37,7 @@ Browser (Next.js /incidents)  --X-User header-->  FastAPI
 - `backend/app/core`: `rbac.py` + `permissions.json` (roles), `routes.py` (endpoints, lifecycle), `logic.py` (analysis, safety chain), `store.py` (SQLite, seeding).
 - `backend/app/agent`: `indicator.py` (SLI from request rows **and** metric series), `ladder.py` (burn-rate windows), `suspects.py`, `ai_reasoner.py` (the model), `collect.py`, `notify.py`.
 - `backend/otel/collector.yaml`: the OpenTelemetry Collector pipeline (config only; the Collector is not run here).
-- `frontend/app/incidents/page.js`: the single dashboard. Timestamps are stored in UTC and shown in UTC+6.
+- `frontend/app/v2/page.js`: the dashboard (`/v2`; `/` redirects there; `/v2/all` lists every scenario). Timestamps are stored in UTC and shown in UTC+6.
 
 ## Part II additions (see `PROGRESS.md` for exactly what is and is not done)
 
@@ -94,23 +116,45 @@ A generated attribution is not a confirmed cause, and an executed action is not 
 - **Guards:** any ID the model cites that is not in the evidence is dropped and reported. If the model cannot interpret the evidence, the input is kept and the incident goes to NEEDS_REVIEW. If the API is down the run is stored as `unavailable` with its input and the rule-based flow continues (the UI shows "AI unavailable"). Operators can correct the AI; the original and the correction are both kept.
 - **Limitation:** *not yet observed in a live run.* By construction the model sees only the five-minute fixture window, so it cannot know about earlier history, and the citation check proves an ID exists, not that the reasoning is true. Both are handled by showing the unknowns and requiring a human to accept the cause. Replace this paragraph with a real observation after a live run before the demo.
 
-## Run
+## Run locally
+
+Requirements: Python 3.11+, Node 20+ (Docker optional).
 
 ```bash
-# backend (Windows: venv\Scripts\activate)
+# 1. backend  (Windows: venv\Scriptsctivate ; macOS/Linux: source venv/bin/activate)
 cd backend
-python -m venv venv && venv\Scripts\pip install -r requirements.txt
-# create backend/.env with ANTHROPIC_API_KEY (optional AI_MODEL, FRONTEND_URL); never commit it
+python -m venv venv
+venv\Scripts\pip install -r requirements.txt        # or: pip install -r requirements.lock
+# optional: backend/.env with ANTHROPIC_API_KEY=... (never commit it)
 venv\Scripts\python -m uvicorn app.main:app --reload --port 8000
 
-# frontend
+# 2. frontend (new terminal)
 cd frontend
 npm install
-npm run dev            # http://localhost:3000/incidents  (NEXT_PUBLIC_API_URL defaults to http://localhost:8000)
+npm run dev            # http://localhost:3000  (redirects to /v2)
 
-# tests
+# 3. tests
 cd backend && venv\Scripts\python -m pytest
 ```
+
+Without `ANTHROPIC_API_KEY` the app still works: AI runs are stored as `unavailable` and the rule-based flow continues.
+
+### Configuration
+
+| Variable | Where | Default | Purpose |
+|---|---|---|---|
+| `NEXT_PUBLIC_API` | frontend (build time) | `http://localhost:8000` | Backend base URL. Set it on Vercel to the Render URL. |
+| `ANTHROPIC_API_KEY` | backend | empty | Enables the AI reasoner. |
+| `AI_MODEL` | backend | `claude-sonnet-5-5` | Model name. |
+| `FRONTEND_URL` | backend | `http://localhost:3000` | Allowed CORS origin. Vercel URLs of this project are allowed by regex in `app/main.py`. |
+| `FIXTURE_SET` | backend | `corrected` | `corrected` (errata readings) or `standin` (original files). |
+| `ADAPTER_<PORT>` | backend | `config/adapters.yaml` | Swap the adapter behind a port. |
+| `DB_PATH` | backend | `core.db` (`/data/core.db` in Docker) | SQLite file. |
+
+### Deploying
+
+- **Backend (Render):** Docker web service, context `backend_skeleton/backend`, Dockerfile `backend_skeleton/backend/Dockerfile`. Set `ANTHROPIC_API_KEY` and, if you use a custom frontend domain, `FRONTEND_URL`.
+- **Frontend (Vercel):** project root directory `backend_skeleton/frontend`, framework Next.js, env `NEXT_PUBLIC_API=https://cha-bagan-ops-backend.onrender.com`.
 
 **Two API instances behind a load balancer (Docker):**
 
