@@ -10,6 +10,44 @@ const x = (m) => L + ((m - X_MIN) / (X_MAX - X_MIN)) * (W - L - R);
 const X_TICKS = [-60, -50, -40, -30, -20, -10, 0, 5];
 const pct = (n) => (n * 100).toFixed(1) + "%";
 const num = (n) => typeof n === "number" && Number.isFinite(n);
+const plain = (t) => String(t)
+  .replace(/\s*\((?:\s*(?:LOG|SPN|MET|CFG)-[\w-]+\s*[,;]?)+\s*\)/g, "")
+  .replace(/\b(?:LOG|SPN|MET|CFG)-[\w-]+/g, "")
+  .replace(/\s+([,.;])/g, "$1")
+  .replace(/\s{2,}/g, " ")
+  .trim();
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const TITLE = "bg-gradient-to-r from-[#ff7a1a] to-[#ffb347] bg-clip-text text-sm font-semibold text-transparent";
+const CARD = "v2-fade mt-6 rounded-xl border border-white/10 bg-white/[0.04] p-4";
+const has = (v) => v !== undefined && v !== null && v !== "";
+const svc = (t) => String(t).split("/").pop().replaceAll("-", " ");
+const fieldWords = (f) => String(f).split(".").pop().replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+const personName = (e) => String(e).split("@")[0].split(/[._-]+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+const when = (iso) => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/.exec(String(iso));
+  return m ? Number(m[3]) + " " + MONTHS[Number(m[2]) - 1] + ", " + m[4] : null;
+};
+const reasonText = (r) => {
+  const m = /changed (\d+) min before the incident/.exec(r);
+  if (m) return "it changed " + m[1] + " minutes before the failures began";
+  if (/^on the edge request path/.test(r)) return "it sits on the main path every payment takes";
+  return null;
+};
+const GUARD_TEXT = {
+  human_recency: "A person changed this very recently",
+  emergency_pattern: "The change was marked as an emergency",
+  selfheal_conflict: "An automatic system would undo a manual rollback",
+  sync_window: "A rollout is still in progress",
+  idempotency: "The fix could not be safely repeated or undone",
+  blast_radius: "The fix touches more than one service",
+  autonomy_level: "The system is set to look only, not act",
+  approval: "No person has approved this yet",
+};
+const guardText = (a) => {
+  const m = a.guard === "human_recency" && /(\d+) minutes ago.*limit (\d+) minutes/.exec(a.reason || "");
+  return m ? "A person changed this " + m[1] + " minutes ago, and our safety limit is " + m[2] + " minutes."
+           : (GUARD_TEXT[a.guard] || "A safety check needs a person to look") + ".";
+};
 const ROLE_NAME = { "sre-demo": "sre", "platform-demo": "platform", "owner-demo": "owner", "manager-demo": "manager", "auto-agent": "agent" };
 const ALLOWED = {
   analysis: ["sre", "platform", "agent"],
@@ -107,6 +145,8 @@ function Timeline() {
   const [res, setRes] = useState(null);
   const [ind, setInd] = useState(null);
   const [inc, setInc] = useState(null);
+  const [ai, setAi] = useState(null);
+  const [thinking, setThinking] = useState(false);
   const [role, setRole] = useState(ROLES[0].id);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -114,20 +154,23 @@ function Timeline() {
   const base = "/incidents/" + encodeURIComponent(id);
 
   const load = useCallback(async () => {
-    const [t, i, d] = await Promise.all([
+    const [t, i, d, a] = await Promise.all([
       api(base + "/timeline", { user: "sre-demo" }),
       api(base + "/indicator", { user: "sre-demo" }),
       api(base, { user: "sre-demo" }),
+      api(base + "/ai-analysis", { user: "sre-demo" }),
     ]);
     setRes(t);
     setInd(i.ok ? i.data?.indicator || i.data : null);
     setInc(d.ok ? d.data : null);
+    setAi(a.ok ? a.data : null);
   }, [base]);
 
   useEffect(() => {
     setRes(null);
     setInd(null);
     setInc(null);
+    setAi(null);
     setMsg(null);
     load();
   }, [load]);
@@ -164,6 +207,32 @@ function Timeline() {
     : ALLOWED[next.k].includes(rn) ? "Next: press “" + next.label + "”."
     : "Next: “" + next.label + "”. Only " + WHO[next.k] + " can do this, so change who you are acting as.";
 
+  const cause = inc?.proposed_cause || inc?.attributed_cause;
+  const sus = inc?.analysis?.suspects;
+  const change = (sus?.find((s) => s.change?.commit_sha === cause?.change_event) || sus?.[0])?.change;
+  const why = (cause?.reasons || []).map(reasonText).filter(Boolean);
+  const f = ai?.findings;
+  const roleLabel = ROLES.find((r) => r.id === role)?.label;
+  const execNote = [...(inc?.history || [])].reverse().find((h) => h.event_type === "action_executed")?.note;
+  const execParts = execNote && /^(.+): (.*) -> (.*)$/.exec(execNote);
+  const planText = action && (action.action === "roll_back"
+    ? "Put the earlier setting back on the " + svc(action.target)
+      + (has(cause?.field) && has(cause?.previous_value) && has(cause?.current_value)
+          ? " (" + fieldWords(cause.field) + ": " + cause.current_value + " back to " + cause.previous_value + ")" : "") + "."
+    : action.action === "restart_pod" ? "Restart the crashed copy of the " + svc(action.target) + "."
+    : "Apply the fix to the " + svc(action.target) + ".");
+  const safety = action && (!action.guard || action.guard === "none"
+    ? ["Passed", "All safety checks passed."]
+    : [action.blocked ? "Blocked" : action.requires_approval ? (status === "AWAITING_APPROVAL" ? "Needs approval" : "Approved by a person") : "Passed", guardText(action)]);
+  const results = [
+    execParts && "The fix was applied: on the " + svc(execParts[1]) + " the value went from " + execParts[2] + " to " + execParts[3] + ".",
+    num(inc?.verification?.error_rate) && (inc.verification.recovered
+      ? "The fix worked: failing requests dropped to " + pct(inc.verification.error_rate) + "."
+      : "The fix has not worked yet: " + pct(inc.verification.error_rate) + " of requests are still failing."),
+    has(inc?.closure?.closed_at) && "This error is closed."
+      + (num(inc.closure.error_budget_consumed) ? " " + pct(inc.closure.error_budget_consumed) + " of the error allowance was used." : ""),
+  ].filter(Boolean);
+
   async function reset() {
     setBusy(true);
     const r = await api("/admin/reset", { method: "POST", body: {}, user: "platform-demo" });
@@ -175,6 +244,7 @@ function Timeline() {
 
   async function run(s) {
     setBusy(true);
+    if (s.k === "analysis") setThinking(true);
     const r = await api(s.path, { method: "POST", body: s.body || {}, user: role });
     setBusy(false);
     if (r.ok) setMsg({ bad: false, text: s.done });
@@ -183,6 +253,7 @@ function Timeline() {
       setMsg({ bad: true, text: [d.message || "That did not work", typeof d.detail === "string" && d.detail].filter(Boolean).join(". ") + "." });
     }
     await load();
+    setThinking(false);
   }
 
   return (
@@ -260,6 +331,58 @@ function Timeline() {
           </div>
           {msg && <p key={msg.text} className={"v2-fade mt-4 text-sm " + (msg.bad ? "text-red-300" : "text-zinc-200")}>{msg.text}</p>}
           <p className="mt-1 text-sm text-zinc-400">{nextText}</p>
+          {(cause || thinking) && (
+            <div className={CARD}>
+              <h2 className={TITLE}>{cause ? "Cause found" : "Looking for the cause"}</h2>
+              {!cause && <p className="mt-2 text-sm text-zinc-400">Thinking...</p>}
+              {cause && (
+                <>
+                  <ul className="mt-2 space-y-1 text-sm text-zinc-200">
+                    {has(cause.object_name) && <li>Service: {svc(cause.object_name)}</li>}
+                    {has(cause.field) && has(cause.previous_value) && has(cause.current_value) && (
+                      <li>Setting that changed: {fieldWords(cause.field)}, from {cause.previous_value} to {cause.current_value}</li>
+                    )}
+                    {has(change?.author) && (
+                      <li>Changed by {personName(change.author)}{when(change.committed_at) ? ", " + when(change.committed_at) : ""}</li>
+                    )}
+                    {why.length > 0 && <li>Why we think so: {why.join(", ")}.</li>}
+                  </ul>
+                  <div className="mt-3 border-t border-white/10 pt-3 text-sm">
+                    <p className="text-xs text-zinc-400">What the AI thinks</p>
+                    {thinking ? <p className="mt-1 text-zinc-400">Thinking...</p>
+                      : f?.narrative ? <p className="mt-1 text-zinc-200">{plain(f.narrative)}</p>
+                      : <p className="mt-1 text-zinc-400">The AI is not available right now. A simple rule-based check was used instead.</p>}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {plan && action && (
+            <div className={CARD}>
+              <h2 className={TITLE}>The plan</h2>
+              <p className="mt-2 text-sm text-zinc-200">{planText}</p>
+              <p className="mt-2 text-sm text-zinc-200">
+                <span className="mr-2 rounded-full border border-[#ff7a1a]/40 bg-[#ff7a1a]/10 px-2 py-0.5 text-xs text-[#ffb347]">{safety[0]}</span>
+                {safety[1]}
+              </p>
+              {status === "AWAITING_APPROVAL" && (
+                <p className="mt-2 text-sm text-[#ffb347]">
+                  A platform engineer must approve this plan.{" "}
+                  {ALLOWED.approve.includes(rn)
+                    ? "You can approve it now."
+                    : "You are acting as " + roleLabel + ", so Approve is greyed out. Switch to Platform engineer to go on."}
+                </p>
+              )}
+            </div>
+          )}
+          {results.length > 0 && (
+            <div className={CARD}>
+              <h2 className={TITLE}>What happened</h2>
+              <ul className="mt-2 space-y-1 text-sm text-zinc-200">
+                {results.map((line) => <li key={line} className="v2-fade">{line}</li>)}
+              </ul>
+            </div>
+          )}
         </>
       )}
     </section>
