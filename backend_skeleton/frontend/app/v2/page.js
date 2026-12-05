@@ -1,6 +1,7 @@
 "use client";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { api, ROLES } from "@/lib/api";
 
 const W = 720, H = 340, L = 56, R = 24, T = 36, B = 48;
@@ -191,6 +192,7 @@ function Timeline() {
           {id.replace(/^INC-/, "Error ")} <span className="text-zinc-400 font-normal">· failing requests</span>
         </h1>
         <div className="flex items-center gap-3">
+        <Link href="/v2/all" className="text-sm text-[#ffb347] underline-offset-4 hover:underline">All errors</Link>
         <label className="flex items-center gap-2 text-sm text-zinc-400" htmlFor="v2role">
           Acting as
           <select id="v2role" value={role} onChange={(e) => { setRole(e.target.value); localStorage.setItem("v2-role", e.target.value); setMsg(null); }}
