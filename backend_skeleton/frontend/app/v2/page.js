@@ -211,6 +211,15 @@ function Timeline() {
     if (ROLES.some((r) => r.id === saved)) setRole(saved);
   }, []);
 
+  const hist = inc?.history || [];
+  const checkIdx = hist.reduce((acc, e, i) => (e.event_type === "verification_failed" || e.event_type === "recovery_verified"
+    || (e.event_type === "incident_escalated" && /recovery failed/.test(e.note || "")) ? i : acc), -1);
+  const checkFailed = checkIdx >= 0 && hist[checkIdx].event_type !== "recovery_verified"
+    && !hist.slice(checkIdx + 1).some((e) => e.event_type === "action_executed");
+  const failMatch = checkFailed && /rate ([\d.]+)%/.exec(hist[checkIdx].note || "");
+  const failedRate = failMatch ? parseFloat(failMatch[1]) / 100 : null;
+  const failText = "The fix did not work" + (num(failedRate) ? ": " + fine(failedRate) + " of requests still fail" : "")
+    + (inc?.status === "ESCALATED" ? ". The case was handed to a person." : ". A new plan is needed.");
   const points = res?.ok ? res.data?.points || [] : [];
   const boxes = [
     num(ind?.error_rate) && ["Failing requests", pct(ind.error_rate)],
@@ -218,6 +227,7 @@ function Timeline() {
     num(ind?.error_budget_consumed) && ["Error allowance used", pct(ind.error_budget_consumed)],
     num(ind?.failed) && num(ind?.counted) && ["Requests that failed", ind.failed.toLocaleString("en-US") + " of " + ind.counted.toLocaleString("en-US")],
     (inc?.verified || inc?.status === "RESOLVED") && num(inc?.verification?.error_rate) && ["After the fix", fine(inc.verification.error_rate)],
+    checkFailed && num(failedRate) && ["After the fix", fine(failedRate)],
   ].filter(Boolean);
 
   const rn = ROLE_NAME[role];
@@ -258,9 +268,9 @@ function Timeline() {
     : [action.blocked ? "Blocked" : action.requires_approval ? (status === "AWAITING_APPROVAL" ? "Needs approval" : "Approved by a person") : "Passed", guardText(action)]);
   const results = [
     execParts && "The fix was applied: on the " + svc(execParts[1]) + " the value went from " + execParts[2] + " to " + execParts[3] + ".",
-    num(inc?.verification?.error_rate) && (inc.verification.recovered
-      ? "The fix worked: failing requests dropped to " + pct(inc.verification.error_rate) + "."
-      : "The fix has not worked yet: " + pct(inc.verification.error_rate) + " of requests are still failing."),
+    num(inc?.verification?.error_rate) && inc.verification.recovered
+      && "The fix worked: failing requests dropped to " + pct(inc.verification.error_rate) + ".",
+    checkFailed && failText,
     has(inc?.closure?.closed_at) && "This error is closed."
       + (num(inc.closure.error_budget_consumed) ? " " + pct(inc.closure.error_budget_consumed) + " of the error allowance was used." : ""),
   ].filter(Boolean);
@@ -280,7 +290,10 @@ function Timeline() {
     if (s.k === "plan") setPlanning(true);
     const r = await api(s.path, { method: "POST", body: s.body || {}, user: role });
     setBusy(false);
-    if (r.ok) setMsg({ bad: false, text: s.done });
+    if (r.ok) setMsg(s.k === "verify" && r.data?.recovered === false
+      ? { bad: true, text: "The fix did not work" + (num(r.data.error_rate) ? ": " + fine(r.data.error_rate) + " of requests still fail" : "")
+          + (r.data.status === "ESCALATED" ? ". The case was handed to a person." : ". A new plan is needed.") }
+      : { bad: false, text: s.done });
     else {
       const d = r.data || {};
       setMsg({ bad: true, text: [d.message || "That did not work", typeof d.detail === "string" && d.detail].filter(Boolean).join(". ") + "." });
