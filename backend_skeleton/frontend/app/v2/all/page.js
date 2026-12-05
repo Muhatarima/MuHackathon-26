@@ -40,6 +40,7 @@ export default function AllErrors() {
   const drawOrder = [...series].sort((a, b) => rank(a) - rank(b));
 
   const labels = series
+    .filter((s) => top.has(s.id) || hover === s.id)
     .map((s) => ({ s, y: y(s.points[s.points.length - 1].error_rate * 100) }))
     .sort((a, b) => a.y - b.y);
   labels.forEach((l, i) => { if (i && l.y < labels[i - 1].y + 13) l.y = labels[i - 1].y + 13; });
@@ -144,6 +145,20 @@ export default function AllErrors() {
                   );
                 })}
               </svg>
+              <div className="mt-4 flex flex-wrap gap-2">
+                {series.map((s) => (
+                  <button key={s.id} type="button"
+                          onPointerEnter={mouseOnly(() => setHover(s.id))}
+                          onPointerLeave={mouseOnly(() => setHover(null))}
+                          onClick={(e) => open(s.id, e)}
+                          className={"rounded-full border px-3 py-1 text-sm transition-colors duration-300 " +
+                            (hover === s.id
+                              ? "border-[#ff7a1a]/70 bg-[#ff7a1a]/15 text-[#ffb347]"
+                              : "border-white/10 bg-white/5 text-zinc-300 hover:border-[#ff7a1a]/40")}>
+                    {nameOf(s.id)}
+                  </button>
+                ))}
+              </div>
               <p className="mt-3 text-xs text-zinc-500">The quiet level before the failure is simulated.</p>
               {data.skipped.length > 0 && (
                 <p className="mt-2 text-xs text-zinc-500">
