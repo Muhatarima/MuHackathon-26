@@ -1,6 +1,5 @@
 """The 13 statement endpoints plus agent extensions, on the real fixtures."""
 import json
-import math
 from datetime import datetime
 from typing import Literal, Optional
 
@@ -16,6 +15,7 @@ from app.core.rbac import ApiError, User, check, current_user
 from app.core.store import db, log, now_iso, reset_db
 from app.agent.changes import FIXTURES
 from app.agent.indicator import load_config
+from app.domain.slo import EXCLUSIONS
 from app.agent import ai_reasoner, collect
 from app.config import settings
 
@@ -225,21 +225,28 @@ def timeline(incident_id: str, user: User = Depends(current_user)):
         return {"points": [], "change_at": None,
                 "metric_total": {"counted": ind["counted"], "failed": ind["failed"],
                                  "error_rate": ind["error_rate"]}}
-    t, o = ro["columns"].index("timestamp"), ro["columns"].index("outcome")
+    specs = [EXCLUSIONS[n] for n in load_config()["exclusions"]]
+    cols = ro["columns"]
     total, failed = {}, {}
     for row in ro["rows"]:
-        m = row[t] // 60
+        r = dict(zip(cols, row))
+        if any(s.matches(r) for s in specs):
+            continue
+        m = r["timestamp"] // 60
         total[m] = total.get(m, 0) + 1
-        failed[m] = failed.get(m, 0) + (row[o] == "error")
+        failed[m] = failed.get(m, 0) + (r["outcome"] == "error")
+    if not total:
+        return {"points": [], "change_at": None}
     points = [{"minute_offset": m, "error_rate": round(failed[m] / total[m], 4)} for m in sorted(total)]
+    first = min((m for m in total if failed[m]), default=min(total))
+    baseline = [{"minute_offset": m, "error_rate": BASELINE_ERROR_RATE}
+                for m in range(first - 60, first) if m not in total]
     sus = suspects(incident_id, user)
     synced = sus[0]["change"].get("synced_at") if sus else None
-    change_at, baseline = None, []
+    change_at = first
     if synced:
         start = datetime.fromisoformat(d["window"]["start"])
         change_at = round((datetime.fromisoformat(synced) - start).total_seconds() / 60, 2)
-        baseline = [{"minute_offset": m, "error_rate": BASELINE_ERROR_RATE}
-                    for m in range(math.ceil(change_at - 60), math.ceil(change_at))]
     return {"points": baseline + points, "change_at": change_at}
 
 
