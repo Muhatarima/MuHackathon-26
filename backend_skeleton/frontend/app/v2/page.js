@@ -28,15 +28,6 @@ const WHO = {
   verify: "an SRE, a platform engineer or an agent",
   close: "an SRE",
 };
-const WHY = {
-  analysis: "The analysis is only available at the start",
-  accept: "Run the analysis first",
-  plan: "Accept a cause first",
-  approve: "Only needed when the plan needs approval",
-  execute: "Needs an approved plan",
-  verify: "Apply the fix first",
-  close: "Check that the fix worked first",
-};
 const STATUS_TEXT = {
   DETECTED: "Just spotted",
   ATTRIBUTING: "Looking for the cause",
@@ -140,6 +131,11 @@ function Timeline() {
     load();
   }, [load]);
 
+  useEffect(() => {
+    const saved = localStorage.getItem("v2-role");
+    if (ROLES.some((r) => r.id === saved)) setRole(saved);
+  }, []);
+
   const points = res?.ok ? res.data?.points || [] : [];
   const boxes = [
     num(ind?.error_rate) && ["Failing requests", pct(ind.error_rate)],
@@ -167,6 +163,15 @@ function Timeline() {
     : ALLOWED[next.k].includes(rn) ? "Next: press “" + next.label + "”."
     : "Next: “" + next.label + "”. Only " + WHO[next.k] + " can do this, so change who you are acting as.";
 
+  async function reset() {
+    setBusy(true);
+    const r = await api("/admin/reset", { method: "POST", body: {}, user: "platform-demo" });
+    setBusy(false);
+    setMsg(r.ok ? { bad: false, text: "Everything was set back to the start." }
+                : { bad: true, text: (r.data?.message || "That did not work") + "." });
+    await load();
+  }
+
   async function run(s) {
     setBusy(true);
     const r = await api(s.path, { method: "POST", body: s.body || {}, user: role });
@@ -185,13 +190,19 @@ function Timeline() {
         <h1 className="text-lg font-semibold tracking-tight">
           {id.replace(/^INC-/, "Error ")} <span className="text-zinc-400 font-normal">· failing requests</span>
         </h1>
+        <div className="flex items-center gap-3">
         <label className="flex items-center gap-2 text-sm text-zinc-400" htmlFor="v2role">
           Acting as
-          <select id="v2role" value={role} onChange={(e) => { setRole(e.target.value); setMsg(null); }}
+          <select id="v2role" value={role} onChange={(e) => { setRole(e.target.value); localStorage.setItem("v2-role", e.target.value); setMsg(null); }}
                   className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-zinc-100 outline-none transition-colors focus:border-[#ff7a1a]/60">
             {ROLES.map((r) => <option key={r.id} value={r.id} className="bg-[#0a0a0c]">{r.label}</option>)}
           </select>
         </label>
+        <button onClick={reset} disabled={busy}
+                className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-zinc-200 transition-colors hover:border-[#ff7a1a]/60 disabled:opacity-40">
+          Reset demo
+        </button>
+        </div>
       </div>
       {inc && (
         <span className="mt-3 inline-block rounded-full border border-[#ff7a1a]/40 bg-[#ff7a1a]/10 px-3 py-1 text-xs text-[#ffb347] transition-colors duration-300">
@@ -236,7 +247,7 @@ function Timeline() {
               const on = roleOk && s.ready && !busy;
               return (
                 <button key={s.k} disabled={!on} onClick={() => run(s)}
-                        title={!roleOk ? "Only " + WHO[s.k] + " can do this" : !s.ready ? WHY[s.k] : s.label}
+                        title={!s.ready ? "Not possible right now" : !roleOk ? "Only " + WHO[s.k] + " can do this" : s.label}
                         className={"flex-1 whitespace-nowrap rounded-2xl px-4 py-4 text-base font-semibold transition-all duration-300 " +
                           (on ? "bg-gradient-to-b from-[#ffb347] to-[#ff7a1a] text-black shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_0_28px_rgba(255,122,26,0.55)] hover:brightness-110"
                               : "cursor-not-allowed border border-white/10 bg-white/5 text-zinc-500")}>
