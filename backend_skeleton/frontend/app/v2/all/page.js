@@ -8,6 +8,14 @@ const X_MIN = -60, X_MAX = 5;
 const x = (m) => L + ((m - X_MIN) / (X_MAX - X_MIN)) * (W - L - R);
 const X_TICKS = [-60, -50, -40, -30, -20, -10, 0, 5];
 const nameOf = (id) => id.replace(/^INC-/, "Error ");
+const titleOf = (s) => (typeof s === "string" ? s.split(": error rate")[0].trim() : "") || null;
+const NICE_STEPS = [0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50];
+const axis = (peak) => {
+  const target = Math.min(100, Math.max(0.5, peak * 1.1));
+  const step = NICE_STEPS.find((s) => Math.ceil(target / s - 1e-9) <= 5) ?? 50;
+  const n = Math.ceil(target / step - 1e-9);
+  return { top: n * step, step, n };
+};
 const clock = (ws, m) => {
   const t = Date.parse(ws);
   return Number.isNaN(t) ? null
@@ -30,7 +38,7 @@ export default function AllErrors() {
         const points = t.ok
           ? (t.data?.points || []).filter((p) => p.minute_offset >= X_MIN && p.minute_offset <= X_MAX)
           : [];
-        return { id: i.id, points, windowStart: t.ok ? t.data?.window_start : undefined,
+        return { id: i.id, title: titleOf(i.summary), points, windowStart: t.ok ? t.data?.window_start : undefined,
                  peak: Math.max(0, ...points.map((p) => p.error_rate)) };
       }));
       if (live) setData({ series: all.filter((s) => s.points.length), skipped: all.filter((s) => !s.points.length).map((s) => s.id),
@@ -40,7 +48,7 @@ export default function AllErrors() {
   }, []);
 
   const series = data?.series || [];
-  const yMax = Math.max(4, Math.ceil(Math.max(0, ...series.map((s) => s.peak * 100)) / 4) * 4);
+  const { top: yMax, step, n } = axis(Math.max(0, ...series.map((s) => s.peak * 100)));
   const y = (pct) => T + (1 - pct / yMax) * (H - T - B);
   const top = new Set([...series].sort((a, b) => b.peak - a.peak).slice(0, 3).map((s) => s.id));
   const shown = hover ? series.find((s) => s.id === hover) : null;
@@ -79,9 +87,9 @@ export default function AllErrors() {
           )}
           {data && series.length > 0 && (
             <>
-              <p className="mt-2 h-5 text-sm text-zinc-300">
+              <p className="mt-2 min-h-5 text-sm text-zinc-300">
                 {shown
-                  ? nameOf(shown.id) + " · " + (shown.peak * 100).toFixed(1) + "% failing"
+                  ? nameOf(shown.id) + (shown.title ? " · " + shown.title : "") + " · " + (shown.peak * 100).toFixed(1) + "% failing"
                   : "Point at or tap a line to see which error it is. Click it to open that error."}
               </p>
               <svg viewBox={`0 0 ${W} ${H}`} className="mt-2 w-full h-auto" role="img"
@@ -96,12 +104,12 @@ export default function AllErrors() {
                   </filter>
                 </defs>
 
-                {[0, 1, 2, 3, 4].map((i) => {
-                  const v = (yMax * i) / 4;
+                {Array.from({ length: n + 1 }, (_, i) => i).map((i) => {
+                  const v = i * step;
                   return (
                     <g key={i}>
                       <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} stroke="#ffffff" strokeOpacity="0.07" />
-                      <text x={L - 10} y={y(v) + 4} textAnchor="end" fontSize="11" fill="#8b8b95">{v}%</text>
+                      <text x={L - 10} y={y(v) + 4} textAnchor="end" fontSize="11" fill="#8b8b95">{+v.toFixed(2)}%</text>
                     </g>
                   );
                 })}
@@ -155,7 +163,7 @@ export default function AllErrors() {
               </svg>
               <div className="mt-4 flex flex-wrap gap-2">
                 {series.map((s) => (
-                  <button key={s.id} type="button"
+                  <button key={s.id} type="button" title={s.title || undefined}
                           onPointerEnter={mouseOnly(() => setHover(s.id))}
                           onPointerLeave={mouseOnly(() => setHover(null))}
                           onClick={(e) => open(s.id, e)}

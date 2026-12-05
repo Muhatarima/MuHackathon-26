@@ -10,6 +10,15 @@ const x = (m) => L + ((m - X_MIN) / (X_MAX - X_MIN)) * (W - L - R);
 const X_TICKS = [-60, -50, -40, -30, -20, -10, 0, 5];
 const pct = (n) => (n * 100).toFixed(1) + "%";
 const num = (n) => typeof n === "number" && Number.isFinite(n);
+const titleOf = (s) => (typeof s === "string" ? s.split(": error rate")[0].trim() : "") || null;
+const NICE_STEPS = [0.1, 0.2, 0.25, 0.5, 1, 2, 2.5, 5, 10, 20, 25, 50];
+const axis = (peak) => {
+  const target = Math.min(100, Math.max(0.5, peak * 1.1));
+  const step = NICE_STEPS.find((s) => Math.ceil(target / s - 1e-9) <= 5) ?? 50;
+  const n = Math.ceil(target / step - 1e-9);
+  return { top: n * step, step, n };
+};
+const fine = (n) => (n * 100).toFixed(n < 0.01 ? 2 : 1) + "%";
 const clock = (ws, m) => {
   const t = Date.parse(ws);
   return Number.isNaN(t) ? null
@@ -116,7 +125,7 @@ const Dots = () => (
 function Graph({ points, windowStart }) {
   const pts = points.filter((p) => p.minute_offset >= X_MIN && p.minute_offset <= X_MAX);
   const peak = Math.max(0, ...pts.map((p) => p.error_rate * 100));
-  const yMax = Math.max(4, Math.ceil(peak / 4) * 4);
+  const { top: yMax, step, n } = axis(peak);
   const y = (pct) => T + (1 - pct / yMax) * (H - T - B);
   const d = pts
     .map((p, i) => (i ? "L" : "M") + x(p.minute_offset).toFixed(1) + " " + y(p.error_rate * 100).toFixed(1))
@@ -135,12 +144,12 @@ function Graph({ points, windowStart }) {
         </filter>
       </defs>
 
-      {[0, 1, 2, 3, 4].map((i) => {
-        const v = (yMax * i) / 4;
+      {Array.from({ length: n + 1 }, (_, i) => i).map((i) => {
+        const v = i * step;
         return (
           <g key={i}>
             <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} stroke="#ffffff" strokeOpacity="0.07" />
-            <text x={L - 10} y={y(v) + 4} textAnchor="end" fontSize="13" fill="#8b8b95">{v}%</text>
+            <text x={L - 10} y={y(v) + 4} textAnchor="end" fontSize="13" fill="#8b8b95">{+v.toFixed(2)}%</text>
           </g>
         );
       })}
@@ -208,6 +217,7 @@ function Timeline() {
     num(ind?.burn_rate) && ["How bad", ind.burn_rate <= 1 ? "Within the allowed level" : (ind.burn_rate >= 10 ? Math.round(ind.burn_rate) : ind.burn_rate.toFixed(1)) + "x worse than allowed"],
     num(ind?.error_budget_consumed) && ["Error allowance used", pct(ind.error_budget_consumed)],
     num(ind?.failed) && num(ind?.counted) && ["Requests that failed", ind.failed.toLocaleString("en-US") + " of " + ind.counted.toLocaleString("en-US")],
+    (inc?.verified || inc?.status === "RESOLVED") && num(inc?.verification?.error_rate) && ["After the fix", fine(inc.verification.error_rate)],
   ].filter(Boolean);
 
   const rn = ROLE_NAME[role];
@@ -284,7 +294,7 @@ function Timeline() {
     <section className="v2-fade rounded-2xl border border-white/10 bg-white/[0.03] p-4 shadow-[0_0_60px_-20px_rgba(255,122,26,0.35)] sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-semibold tracking-tight">
-          {id.replace(/^INC-/, "Error ")} <span className="text-zinc-400 font-normal">· failing requests</span>
+          {id.replace(/^INC-/, "Error ")} <span className="text-zinc-400 font-normal">· {titleOf(inc?.summary) || "failing requests"}</span>
         </h1>
         <div className="flex flex-wrap items-center gap-3">
         <Link href="/v2/all" className="inline-flex min-h-[44px] items-center text-sm text-[#ffb347] underline-offset-4 hover:underline">All errors</Link>
@@ -332,6 +342,7 @@ function Timeline() {
         )}
       </div>
       {boxes.length > 0 && (
+        <>
         <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-4">
           {boxes.map(([label, value], i) => (
             <div key={label} className="v2-fade rounded-xl border border-white/10 bg-white/[0.04] p-4"
@@ -341,6 +352,10 @@ function Timeline() {
             </div>
           ))}
         </div>
+        <p className="mt-2 text-xs text-zinc-500">
+          Numbers from the failure window.{boxes.some(([label]) => label === "After the fix") ? " “After the fix” is measured once the fix was applied." : ""}
+        </p>
+        </>
       )}
       {inc && (
         <>
