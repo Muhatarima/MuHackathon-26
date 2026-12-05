@@ -25,12 +25,33 @@ const clock = (ws, m) => {
     : new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Dhaka" })
         .format(new Date(t + m * 60000));
 };
-const plain = (t) => String(t)
-  .replace(/\s*\((?:\s*(?:LOG|SPN|MET|CFG)-[\w-]+\s*[,;]?)+\s*\)/g, "")
-  .replace(/\b(?:LOG|SPN|MET|CFG)-[\w-]+/g, "")
-  .replace(/\s+([,.;])/g, "$1")
-  .replace(/\s{2,}/g, " ")
-  .trim();
+const ID = "(?:LOG|SPN|MET|CFG|ACC|REQ)-[\\w-]+";
+const ID_LIST = new RegExp(ID + "(?:\\s*(?:,\\s*(?:and\\s+|or\\s+)?|\\band\\b\\s*|\\bor\\b\\s*|\\bthrough\\b\\s*|\\bto\\b\\s*)" + ID + ")*", "g");
+const MARK = "\u0001";
+const NOUN = "(?:traces?|spans?|logs?|metrics?|changes?|revisions?)";
+const rx = (src, flags = "gi") => new RegExp(src, flags);
+const plain = (t) => {
+  let s = String(t).replace(ID_LIST, MARK);
+  s = s
+    .replace(rx("\\s*[\\[(]\\s*(?:see\\s+|per\\s+)?" + MARK + "\\s*[\\])]"), "")
+    .replace(rx(",?\\s*\\b(?:as\\s+)?(?:recorded|shown|seen|logged|reported|captured|noted|visible|evidenced|observed|indicated|documented|detailed|described)\\s+(?:in|by|on|at)\\s+" + MARK), "")
+    .replace(rx("\\s*\\b(?:across|along|throughout|in|on|from|via|through)\\s+(?:the\\s+)?" + NOUN + "\\s+" + MARK), "")
+    .replace(rx("\\s*\\b(?:via|through|using|by|from|in|on|at|within|for|of|under|with|alongside|see|per|citing)\\s+" + MARK), "")
+    .replace(rx(MARK, "g"), "");
+  s = s
+    .replace(/\b(?:and|or)\s*([,.;])/gi, "$1")
+    .replace(/,\s*(?:and|or)\s*,/gi, ",")
+    .replace(/([,;])\s*([,.;])/g, "$2")
+    .replace(/\s+([,.;])/g, "$1")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\b(and|or)\s+(?:and|or)\b/gi, "$1")
+    .trim();
+  const kept = (s.match(/(?:[^.!?]|[.!?](?!\s|$))+[.!?]*/g) || [])
+    .map((x) => x.trim())
+    .filter((x) => x && !/\b(?:also|too|were|was|is|are|and|or|by|in|on|at|as|via|with)[.!?]*$/i.test(x));
+  s = kept.join(" ").replace(/(^|[.!?]\s+)([a-z])/g, (m, a, b) => a + b.toUpperCase());
+  return s && !/[.!?]$/.test(s) ? s + "." : s;
+};
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const TITLE = "bg-gradient-to-r from-[#ff7a1a] to-[#ffb347] bg-clip-text text-sm font-semibold text-transparent";
 const CARD = "v2-fade mt-6 break-words rounded-xl border border-white/10 bg-white/[0.04] p-4";
