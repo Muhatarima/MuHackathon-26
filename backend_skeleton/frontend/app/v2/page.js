@@ -10,6 +10,12 @@ const x = (m) => L + ((m - X_MIN) / (X_MAX - X_MIN)) * (W - L - R);
 const X_TICKS = [-60, -50, -40, -30, -20, -10, 0, 5];
 const pct = (n) => (n * 100).toFixed(1) + "%";
 const num = (n) => typeof n === "number" && Number.isFinite(n);
+const clock = (ws, m) => {
+  const t = Date.parse(ws);
+  return Number.isNaN(t) ? null
+    : new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Dhaka" })
+        .format(new Date(t + m * 60000));
+};
 const plain = (t) => String(t)
   .replace(/\s*\((?:\s*(?:LOG|SPN|MET|CFG)-[\w-]+\s*[,;]?)+\s*\)/g, "")
   .replace(/\b(?:LOG|SPN|MET|CFG)-[\w-]+/g, "")
@@ -18,7 +24,7 @@ const plain = (t) => String(t)
   .trim();
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const TITLE = "bg-gradient-to-r from-[#ff7a1a] to-[#ffb347] bg-clip-text text-sm font-semibold text-transparent";
-const CARD = "v2-fade mt-6 rounded-xl border border-white/10 bg-white/[0.04] p-4";
+const CARD = "v2-fade mt-6 break-words rounded-xl border border-white/10 bg-white/[0.04] p-4";
 const has = (v) => v !== undefined && v !== null && v !== "";
 const svc = (t) => String(t).split("/").pop().replaceAll("-", " ");
 const fieldWords = (f) => String(f).split(".").pop().replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
@@ -81,7 +87,33 @@ const STATUS_TEXT = {
   UNATTRIBUTED: "Not enough evidence to find a cause",
 };
 
-function Graph({ points, changeAt }) {
+function TypedInner({ text }) {
+  const [n, setN] = useState(() =>
+    typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches ? text.length : 0);
+  useEffect(() => {
+    if (n >= text.length) return;
+    const t = setTimeout(() => setN((v) => Math.min(text.length, v + 2)), 14);
+    return () => clearTimeout(t);
+  }, [n, text]);
+  return (
+    <>
+      <span className="sr-only">{text}</span>
+      <span aria-hidden="true">
+        {text.slice(0, n)}
+        {n < text.length && <span className="v2-cursor" />}
+        <span className="invisible">{text.slice(n)}</span>
+      </span>
+    </>
+  );
+}
+const Typed = ({ text }) => <TypedInner key={text} text={text} />;
+const Dots = () => (
+  <span aria-hidden="true">
+    {[0, 1, 2].map((i) => <span key={i} className="v2-dot" style={{ animationDelay: i * 0.2 + "s" }}>.</span>)}
+  </span>
+);
+
+function Graph({ points, windowStart }) {
   const pts = points.filter((p) => p.minute_offset >= X_MIN && p.minute_offset <= X_MAX);
   const peak = Math.max(0, ...pts.map((p) => p.error_rate * 100));
   const yMax = Math.max(4, Math.ceil(peak / 4) * 4);
@@ -89,7 +121,6 @@ function Graph({ points, changeAt }) {
   const d = pts
     .map((p, i) => (i ? "L" : "M") + x(p.minute_offset).toFixed(1) + " " + y(p.error_rate * 100).toFixed(1))
     .join(" ");
-  const showMarker = typeof changeAt === "number" && changeAt >= X_MIN && changeAt <= X_MAX;
 
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="w-full h-auto" role="img"
@@ -109,28 +140,18 @@ function Graph({ points, changeAt }) {
         return (
           <g key={i}>
             <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} stroke="#ffffff" strokeOpacity="0.07" />
-            <text x={L - 10} y={y(v) + 4} textAnchor="end" fontSize="11" fill="#8b8b95">{v}%</text>
+            <text x={L - 10} y={y(v) + 4} textAnchor="end" fontSize="13" fill="#8b8b95">{v}%</text>
           </g>
         );
       })}
       {X_TICKS.map((m) => (
-        <text key={m} x={x(m)} y={H - B + 20} textAnchor="middle" fontSize="11" fill="#8b8b95">
-          {m > 0 ? "+" + m : m}
+        <text key={m} x={x(m)} y={H - B + 20} textAnchor="middle" fontSize="13" fill="#8b8b95">
+          {clock(windowStart, m) ?? (m > 0 ? "+" + m : m)}
         </text>
       ))}
-      <text x={(L + W - R) / 2} y={H - 6} textAnchor="middle" fontSize="11" fill="#6b6b75">
-        Minutes (0 = when we started watching)
+      <text x={(L + W - R) / 2} y={H - 6} textAnchor="middle" fontSize="12" fill="#6b6b75">
+        {clock(windowStart, 0) ? "Dhaka time" : "Minutes (0 = when we started watching)"}
       </text>
-
-      {showMarker && (
-        <g className="v2-fade" style={{ animationDelay: "1.4s" }}>
-          <line x1={x(changeAt)} x2={x(changeAt)} y1={T - 6} y2={H - B}
-                stroke="#ffb347" strokeOpacity="0.85" strokeDasharray="5 5" />
-          <text x={x(changeAt)} y={T - 14} textAnchor="middle" fontSize="12" fill="#ffb347">
-            Config changed
-          </text>
-        </g>
-      )}
 
       <path d={d} fill="none" stroke="url(#v2line)" strokeWidth="6" strokeLinecap="round"
             strokeLinejoin="round" pathLength="1" filter="url(#v2glow)" opacity="0.6" className="v2-draw" />
@@ -147,6 +168,7 @@ function Timeline() {
   const [inc, setInc] = useState(null);
   const [ai, setAi] = useState(null);
   const [thinking, setThinking] = useState(false);
+  const [planning, setPlanning] = useState(false);
   const [role, setRole] = useState(ROLES[0].id);
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -245,6 +267,7 @@ function Timeline() {
   async function run(s) {
     setBusy(true);
     if (s.k === "analysis") setThinking(true);
+    if (s.k === "plan") setPlanning(true);
     const r = await api(s.path, { method: "POST", body: s.body || {}, user: role });
     setBusy(false);
     if (r.ok) setMsg({ bad: false, text: s.done });
@@ -254,25 +277,26 @@ function Timeline() {
     }
     await load();
     setThinking(false);
+    setPlanning(false);
   }
 
   return (
-    <section className="v2-fade rounded-2xl border border-white/10 bg-white/[0.03] p-6 shadow-[0_0_60px_-20px_rgba(255,122,26,0.35)]">
+    <section className="v2-fade rounded-2xl border border-white/10 bg-white/[0.03] p-4 shadow-[0_0_60px_-20px_rgba(255,122,26,0.35)] sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-lg font-semibold tracking-tight">
           {id.replace(/^INC-/, "Error ")} <span className="text-zinc-400 font-normal">· failing requests</span>
         </h1>
-        <div className="flex items-center gap-3">
-        <Link href="/v2/all" className="text-sm text-[#ffb347] underline-offset-4 hover:underline">All errors</Link>
+        <div className="flex flex-wrap items-center gap-3">
+        <Link href="/v2/all" className="inline-flex min-h-[44px] items-center text-sm text-[#ffb347] underline-offset-4 hover:underline">All errors</Link>
         <label className="flex items-center gap-2 text-sm text-zinc-400" htmlFor="v2role">
           Acting as
           <select id="v2role" value={role} onChange={(e) => { setRole(e.target.value); localStorage.setItem("v2-role", e.target.value); setMsg(null); }}
-                  className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-zinc-100 outline-none transition-colors focus:border-[#ff7a1a]/60">
+                  className="min-h-[44px] rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-zinc-100 outline-none transition-colors focus:border-[#ff7a1a]/60">
             {ROLES.map((r) => <option key={r.id} value={r.id} className="bg-[#0a0a0c]">{r.label}</option>)}
           </select>
         </label>
         <button onClick={reset} disabled={busy}
-                className="rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-zinc-200 transition-colors hover:border-[#ff7a1a]/60 disabled:opacity-40">
+                className="min-h-[44px] rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-zinc-200 transition-colors hover:border-[#ff7a1a]/60 disabled:opacity-40">
           Reset demo
         </button>
         </div>
@@ -294,7 +318,13 @@ function Timeline() {
         )}
         {res?.ok && points.length > 0 && (
           <>
-            <Graph key={id} points={points} changeAt={res.data.change_at} />
+            <div className="v2-bg">
+              <div className="v2-glow" aria-hidden="true" />
+              <div className="v2-grid" aria-hidden="true" />
+              <div className="relative">
+                <Graph key={id} points={points} windowStart={res.data.window_start} />
+              </div>
+            </div>
             <p className="mt-3 text-xs text-zinc-500">
               Normal level before the change is a simulated reference.
             </p>
@@ -302,26 +332,26 @@ function Timeline() {
         )}
       </div>
       {boxes.length > 0 && (
-        <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="mt-6 grid grid-cols-1 gap-3 sm:grid-cols-4">
           {boxes.map(([label, value], i) => (
             <div key={label} className="v2-fade rounded-xl border border-white/10 bg-white/[0.04] p-4"
                  style={{ animationDelay: 0.5 + i * 0.12 + "s" }}>
               <p className="text-xs text-zinc-400">{label}</p>
-              <p className="mt-1 bg-gradient-to-r from-[#ff7a1a] to-[#ffb347] bg-clip-text text-lg font-semibold text-transparent">{value}</p>
+              <p className="mt-1 break-words bg-gradient-to-r from-[#ff7a1a] to-[#ffb347] bg-clip-text text-lg font-semibold text-transparent">{value}</p>
             </div>
           ))}
         </div>
       )}
       {inc && (
         <>
-          <div className="mt-6 flex gap-2 overflow-x-auto pb-1">
+          <div className="mt-6 grid grid-cols-2 gap-2 sm:flex sm:overflow-x-auto sm:pb-1">
             {steps.map((s) => {
               const roleOk = ALLOWED[s.k].includes(rn);
               const on = roleOk && s.ready && !busy;
               return (
                 <button key={s.k} disabled={!on} onClick={() => run(s)}
                         title={!s.ready ? "Not possible right now" : !roleOk ? "Only " + WHO[s.k] + " can do this" : s.label}
-                        className={"flex-1 whitespace-nowrap rounded-2xl px-4 py-4 text-base font-semibold transition-all duration-300 " +
+                        className={"min-h-[52px] rounded-2xl px-4 py-3 text-base font-semibold transition-all duration-300 last:col-span-2 sm:flex-1 sm:whitespace-nowrap sm:last:col-span-1 " +
                           (on ? "bg-gradient-to-b from-[#ffb347] to-[#ff7a1a] text-black shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_0_28px_rgba(255,122,26,0.55)] hover:brightness-110"
                               : "cursor-not-allowed border border-white/10 bg-white/5 text-zinc-500")}>
                   {s.label}
@@ -333,45 +363,48 @@ function Timeline() {
           <p className="mt-1 text-sm text-zinc-400">{nextText}</p>
           {(cause || thinking) && (
             <div className={CARD}>
-              <h2 className={TITLE}>{cause ? "Cause found" : "Looking for the cause"}</h2>
-              {!cause && <p className="mt-2 text-sm text-zinc-400">Thinking...</p>}
+              <h2 className={TITLE}>{cause ? "Cause found" : "The cause"}</h2>
+              {!cause && <p className="mt-2 text-sm text-zinc-300">Finding the cause<Dots /></p>}
               {cause && (
                 <>
                   <ul className="mt-2 space-y-1 text-sm text-zinc-200">
-                    {has(cause.object_name) && <li>Service: {svc(cause.object_name)}</li>}
+                    {has(cause.object_name) && <li><Typed text={"Service: " + svc(cause.object_name)} /></li>}
                     {has(cause.field) && has(cause.previous_value) && has(cause.current_value) && (
-                      <li>Setting that changed: {fieldWords(cause.field)}, from {cause.previous_value} to {cause.current_value}</li>
+                      <li><Typed text={"Setting that changed: " + fieldWords(cause.field) + ", from " + cause.previous_value + " to " + cause.current_value} /></li>
                     )}
                     {has(change?.author) && (
-                      <li>Changed by {personName(change.author)}{when(change.committed_at) ? ", " + when(change.committed_at) : ""}</li>
+                      <li><Typed text={"Changed by " + personName(change.author) + (when(change.committed_at) ? ", " + when(change.committed_at) : "")} /></li>
                     )}
-                    {why.length > 0 && <li>Why we think so: {why.join(", ")}.</li>}
+                    {why.length > 0 && <li><Typed text={"Why we think so: " + why.join(", ") + "."} /></li>}
                   </ul>
                   <div className="mt-3 border-t border-white/10 pt-3 text-sm">
                     <p className="text-xs text-zinc-400">What the AI thinks</p>
                     {thinking ? <p className="mt-1 text-zinc-400">Thinking...</p>
-                      : f?.narrative ? <p className="mt-1 text-zinc-200">{plain(f.narrative)}</p>
-                      : <p className="mt-1 text-zinc-400">The AI is not available right now. A simple rule-based check was used instead.</p>}
+                      : f?.narrative ? <p className="mt-1 text-zinc-200"><Typed text={plain(f.narrative)} /></p>
+                      : <p className="mt-1 text-zinc-400"><Typed text="The AI is not available right now. A simple rule-based check was used instead." /></p>}
                   </div>
                 </>
               )}
             </div>
           )}
-          {plan && action && (
+          {(planning || (plan && action)) && (
             <div className={CARD}>
               <h2 className={TITLE}>The plan</h2>
-              <p className="mt-2 text-sm text-zinc-200">{planText}</p>
-              <p className="mt-2 text-sm text-zinc-200">
-                <span className="mr-2 rounded-full border border-[#ff7a1a]/40 bg-[#ff7a1a]/10 px-2 py-0.5 text-xs text-[#ffb347]">{safety[0]}</span>
-                {safety[1]}
-              </p>
-              {status === "AWAITING_APPROVAL" && (
-                <p className="mt-2 text-sm text-[#ffb347]">
-                  A platform engineer must approve this plan.{" "}
-                  {ALLOWED.approve.includes(rn)
-                    ? "You can approve it now."
-                    : "You are acting as " + roleLabel + ", so Approve is greyed out. Switch to Platform engineer to go on."}
-                </p>
+              {planning ? <p className="mt-2 text-sm text-zinc-300">Building a plan<Dots /></p> : (
+                <>
+                  <p className="mt-2 text-sm text-zinc-200"><Typed text={planText} /></p>
+                  <p className="mt-2 text-sm text-zinc-200">
+                    <span className="mr-2 rounded-full border border-[#ff7a1a]/40 bg-[#ff7a1a]/10 px-2 py-0.5 text-xs text-[#ffb347]">{safety[0]}</span>
+                    <Typed text={safety[1]} />
+                  </p>
+                  {status === "AWAITING_APPROVAL" && (
+                    <p className="mt-2 text-sm text-[#ffb347]">
+                      <Typed text={"A platform engineer must approve this plan. " + (ALLOWED.approve.includes(rn)
+                        ? "You can approve it now."
+                        : "You are acting as " + roleLabel + ", so Approve is greyed out. Switch to Platform engineer to go on.")} />
+                    </p>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -379,7 +412,7 @@ function Timeline() {
             <div className={CARD}>
               <h2 className={TITLE}>What happened</h2>
               <ul className="mt-2 space-y-1 text-sm text-zinc-200">
-                {results.map((line) => <li key={line} className="v2-fade">{line}</li>)}
+                {results.map((line) => <li key={line} className="v2-fade"><Typed text={line} /></li>)}
               </ul>
             </div>
           )}
@@ -391,12 +424,29 @@ function Timeline() {
 
 export default function Page() {
   return (
-    <main className="min-h-screen bg-[#0a0a0c] text-zinc-100 font-sans px-6 py-10">
+    <main className="min-h-screen bg-[#0a0a0c] text-zinc-100 font-sans px-3 py-6 sm:px-6 sm:py-10">
       <style>{`
         @keyframes v2draw { to { stroke-dashoffset: 0; } }
         @keyframes v2fade { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
         .v2-draw { stroke-dasharray: 1; stroke-dashoffset: 1; animation: v2draw 2.2s cubic-bezier(.4,0,.2,1) .3s forwards; }
         .v2-fade { animation: v2fade .8s ease-out both; }
+        .v2-bg { position: relative; overflow: hidden; border-radius: .75rem; padding: .5rem; background: #08080a; }
+        .v2-glow { position: absolute; inset: -30%; pointer-events: none;
+          background: radial-gradient(40% 40% at 30% 40%, rgba(255,122,26,.16), transparent 70%),
+                      radial-gradient(35% 35% at 70% 60%, rgba(255,179,71,.10), transparent 70%);
+          animation: v2glow 18s ease-in-out infinite alternate; }
+        .v2-grid { position: absolute; inset: 0; pointer-events: none; opacity: .5; background-size: 32px 32px;
+          background-image: linear-gradient(rgba(255,255,255,.04) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.04) 1px, transparent 1px);
+          -webkit-mask-image: radial-gradient(ellipse at center, #000 40%, transparent 100%);
+          mask-image: radial-gradient(ellipse at center, #000 40%, transparent 100%);
+          animation: v2grid 30s linear infinite; }
+        @keyframes v2glow { from { transform: translate3d(-4%, -3%, 0) scale(1); } to { transform: translate3d(4%, 3%, 0) scale(1.08); } }
+        @keyframes v2grid { to { background-position: 32px 32px; } }
+        .v2-cursor { display: inline-block; width: 2px; height: 1em; margin-right: -2px; vertical-align: -0.12em; background: #ffb347; animation: v2blink 1s ease-in-out infinite; }
+        @keyframes v2blink { 0%, 100% { opacity: .8; } 50% { opacity: .1; } }
+        .v2-dot { animation: v2dot 1.2s ease-in-out infinite; }
+        @keyframes v2dot { 0%, 80%, 100% { opacity: .2; } 40% { opacity: 1; } }
+        @media (prefers-reduced-motion: reduce) { .v2-glow, .v2-grid, .v2-cursor, .v2-dot { animation: none; } }
       `}</style>
       <div className="mx-auto max-w-4xl">
         <Suspense fallback={<p className="text-sm text-zinc-500">Loading...</p>}>

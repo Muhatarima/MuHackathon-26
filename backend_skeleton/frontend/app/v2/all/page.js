@@ -8,6 +8,12 @@ const X_MIN = -60, X_MAX = 5;
 const x = (m) => L + ((m - X_MIN) / (X_MAX - X_MIN)) * (W - L - R);
 const X_TICKS = [-60, -50, -40, -30, -20, -10, 0, 5];
 const nameOf = (id) => id.replace(/^INC-/, "Error ");
+const clock = (ws, m) => {
+  const t = Date.parse(ws);
+  return Number.isNaN(t) ? null
+    : new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone: "Asia/Dhaka" })
+        .format(new Date(t + m * 60000));
+};
 
 export default function AllErrors() {
   const router = useRouter();
@@ -24,9 +30,11 @@ export default function AllErrors() {
         const points = t.ok
           ? (t.data?.points || []).filter((p) => p.minute_offset >= X_MIN && p.minute_offset <= X_MAX)
           : [];
-        return { id: i.id, points, peak: Math.max(0, ...points.map((p) => p.error_rate)) };
+        return { id: i.id, points, windowStart: t.ok ? t.data?.window_start : undefined,
+                 peak: Math.max(0, ...points.map((p) => p.error_rate)) };
       }));
-      if (live) setData({ series: all.filter((s) => s.points.length), skipped: all.filter((s) => !s.points.length).map((s) => s.id) });
+      if (live) setData({ series: all.filter((s) => s.points.length), skipped: all.filter((s) => !s.points.length).map((s) => s.id),
+                         windowStart: all.find((s) => s.windowStart)?.windowStart });
     })();
     return () => { live = false; };
   }, []);
@@ -99,11 +107,11 @@ export default function AllErrors() {
                 })}
                 {X_TICKS.map((m) => (
                   <text key={m} x={x(m)} y={H - B + 20} textAnchor="middle" fontSize="11" fill="#8b8b95">
-                    {m > 0 ? "+" + m : m}
+                    {clock(data.windowStart, m) ?? (m > 0 ? "+" + m : m)}
                   </text>
                 ))}
                 <text x={(L + W - R) / 2} y={H - 6} textAnchor="middle" fontSize="11" fill="#6b6b75">
-                  Minutes (0 = when we started watching)
+                  {clock(data.windowStart, 0) ? "Dhaka time" : "Minutes (0 = when we started watching)"}
                 </text>
 
                 {drawOrder.map((s, i) => {

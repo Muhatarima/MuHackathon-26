@@ -223,6 +223,7 @@ def timeline(incident_id: str, user: User = Depends(current_user)):
     if not ro:
         ind = agent_routes.advanced_indicator(inc["scenario"])[0]
         return {"points": [], "change_at": None,
+                "window_start": d["window"]["start"],
                 "metric_total": {"counted": ind["counted"], "failed": ind["failed"],
                                  "error_rate": ind["error_rate"]}}
     specs = [EXCLUSIONS[n] for n in load_config()["exclusions"]]
@@ -236,7 +237,7 @@ def timeline(incident_id: str, user: User = Depends(current_user)):
         total[m] = total.get(m, 0) + 1
         failed[m] = failed.get(m, 0) + (r["outcome"] == "error")
     if not total:
-        return {"points": [], "change_at": None}
+        return {"points": [], "change_at": None, "window_start": d["window"]["start"]}
     points = [{"minute_offset": m, "error_rate": round(failed[m] / total[m], 4)} for m in sorted(total)]
     first = min((m for m in total if failed[m]), default=min(total))
     baseline = [{"minute_offset": m, "error_rate": BASELINE_ERROR_RATE}
@@ -247,7 +248,7 @@ def timeline(incident_id: str, user: User = Depends(current_user)):
     if synced:
         start = datetime.fromisoformat(d["window"]["start"])
         change_at = round((datetime.fromisoformat(synced) - start).total_seconds() / 60, 2)
-    return {"points": baseline + points, "change_at": change_at}
+    return {"points": baseline + points, "change_at": change_at, "window_start": d["window"]["start"]}
 
 
 # ------------------------------------------------------------ agent: analysis + notification
